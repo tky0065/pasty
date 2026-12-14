@@ -38,6 +38,9 @@ use crate::{
 /// Intervalle entre deux lectures du presse-papiers : macOS ne signale pas les copies.
 const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
+/// Intervalle entre deux passages de la Rétention, après celui du lancement.
+const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 /// Variable d'environnement qui affiche le temps d'ouverture du Panneau.
 const TIMING_VAR: &str = "PASTY_TIMING";
 
@@ -74,6 +77,15 @@ impl History {
             store,
             icons,
             watcher: ClipboardWatcher::new(),
+        }
+    }
+
+    /// Supprime les Éléments que la Rétention enregistrée ne garde plus.
+    fn apply_retention(&mut self) {
+        if let Some(store) = self.store.as_mut()
+            && let Err(error) = store.apply_retention(Timestamp::now())
+        {
+            eprintln!("pasty : Rétention impossible : {error:#}");
         }
     }
 
@@ -208,6 +220,11 @@ fn main() {
         let history = Rc::new(RefCell::new(History::open()));
         cx.spawn({
             let history = history.clone();
+            async move |cx| retention_loop(history, cx).await
+        })
+        .detach();
+        cx.spawn({
+            let history = history.clone();
             async move |cx| capture_loop(history, cx).await
         })
         .detach();
@@ -225,6 +242,14 @@ async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(CLIPBOARD_POLL).await;
         history.borrow_mut().poll();
+    }
+}
+
+/// Applique la Rétention au lancement, puis toutes les heures.
+async fn retention_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
+    loop {
+        history.borrow_mut().apply_retention();
+        cx.background_executor().timer(RETENTION_INTERVAL).await;
     }
 }
 
