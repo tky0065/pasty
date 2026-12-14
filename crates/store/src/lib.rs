@@ -1,17 +1,33 @@
 //! Persistance SQLite locale de l'Historique (ADR 0003).
 
-use std::{path::Path, time::Duration};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
-use pasty_core::{AppSource, Item, ItemId, Timestamp, fingerprint, is_capturable};
+use pasty_core::{
+    AppSource, Exemption, Item, ItemId, RetentionCandidate, RetentionPeriod, RetentionPolicy,
+    Timestamp, fingerprint, is_capturable, items_to_delete,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Version du schéma que ce code sait lire et écrire.
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
+
+/// Dossier des Représentations binaires, à côté de la base (ADR 0003).
+const BINARIES_DIR: &str = "binaries";
+
+/// Clés des préférences de Rétention.
+const RETENTION_PERIOD_KEY: &str = "retention_period";
+const SIZE_CAP_KEY: &str = "size_cap";
 
 /// Base locale de pasty.
 pub struct Store {
     conn: Connection,
+    /// Dossier des binaires ; `None` pour une base en mémoire.
+    binaries_dir: Option<PathBuf>,
 }
 
 /// Résultat d'une Capture.
@@ -31,12 +47,16 @@ impl Store {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("ouverture de la base {}", path.display()))?;
-        Self::init(conn)
+        let binaries_dir = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(BINARIES_DIR);
+        Self::init(conn, Some(binaries_dir))
     }
 
-    /// Ouvre une base en mémoire, pour les tests.
+    /// Ouvre une base en mémoire, pour les tests. Elle ne peut pas garder de binaires.
     pub fn open_in_memory() -> Result<Store> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
     /// Version du schéma enregistrée dans la base.
@@ -161,17 +181,208 @@ impl Store {
         Ok(icons)
     }
 
-    fn init(mut conn: Connection) -> Result<Store> {
+    /// Réglages de la Rétention enregistrés ; les valeurs par défaut (1 mois, 2 Go)
+    /// pour ce qui manque ou ne se lit pas.
+    pub fn retention_policy(&self) -> Result<RetentionPolicy> {
+        let default = RetentionPolicy::default();
+        let period = self
+            .preference(RETENTION_PERIOD_KEY)?
+            .and_then(|key| RetentionPeriod::from_key(&key))
+            .unwrap_or(default.period);
+        let size_cap = self
+            .preference(SIZE_CAP_KEY)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default.size_cap);
+        Ok(RetentionPolicy { period, size_cap })
+    }
+
+    /// Enregistre les réglages de la Rétention (pour les Réglages, #13). Ils
+    /// s'appliquent au prochain passage de [`Store::apply_retention`].
+    pub fn set_retention_policy(&mut self, policy: RetentionPolicy) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        set_preference(&tx, RETENTION_PERIOD_KEY, policy.period.key())?;
+        set_preference(&tx, SIZE_CAP_KEY, &policy.size_cap.to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Enregistre une Représentation binaire de l'Élément `item` dans un fichier du
+    /// dossier des binaires. Elle compte dans la taille de l'Élément et disparaît
+    /// avec lui. Renvoie le chemin du fichier.
+    pub fn attach_binary(&mut self, item: ItemId, bytes: &[u8]) -> Result<PathBuf> {
+        let dir = self
+            .binaries_dir
+            .clone()
+            .context("une base en mémoire ne garde pas de binaires")?;
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("création du dossier {}", dir.display()))?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO item_binaries (item_id, byte_size) VALUES (?1, ?2)",
+            params![item.0, bytes.len() as i64],
+        )
+        .with_context(|| format!("binaire d'un Élément inconnu ({})", item.0))?;
+        let path = binary_path(&dir, tx.last_insert_rowid());
+        std::fs::write(&path, bytes)
+            .with_context(|| format!("écriture du binaire {}", path.display()))?;
+        if let Err(error) = tx.commit() {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(path)
+    }
+
+    /// Chemins des fichiers binaires de l'Élément `item`.
+    pub fn binary_paths(&self, item: ItemId) -> Result<Vec<PathBuf>> {
+        let Some(dir) = self.binaries_dir.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM item_binaries WHERE item_id = ?1 ORDER BY id")?;
+        let paths = stmt
+            .query_map([item.0], |row| row.get::<_, i64>(0))?
+            .map(|id| id.map(|id| binary_path(dir, id)))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(paths)
+    }
+
+    /// Taille totale de l'Historique (textes et binaires), en octets.
+    pub fn total_size(&self) -> Result<u64> {
+        let size: i64 = self.conn.query_row(
+            "SELECT COALESCE((SELECT SUM(byte_size) FROM items), 0)
+                  + COALESCE((SELECT SUM(byte_size) FROM item_binaries), 0)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(size.max(0) as u64)
+    }
+
+    /// Applique la Rétention enregistrée à l'instant `now` : supprime les Éléments
+    /// trop anciens puis les plus anciens tant que le plafond est dépassé, avec leurs
+    /// binaires. Épingles et Collections sont épargnées. Renvoie le nombre d'Éléments
+    /// supprimés.
+    pub fn apply_retention(&mut self, now: Timestamp) -> Result<usize> {
+        let policy = self.retention_policy()?;
+        let doomed = items_to_delete(&self.retention_candidates()?, policy, now);
+        self.delete_items(&doomed)
+    }
+
+    /// « Effacer l'historique » : supprime tous les Éléments et leurs binaires, sauf
+    /// les Épingles et les Collections. La confirmation revient à l'interface (#12).
+    /// Renvoie le nombre d'Éléments supprimés.
+    pub fn clear_history(&mut self) -> Result<usize> {
+        let doomed: Vec<ItemId> = self
+            .retention_candidates()?
+            .into_iter()
+            .filter(|candidate| !candidate.exemption.is_exempt())
+            .map(|candidate| candidate.id)
+            .collect();
+        self.delete_items(&doomed)
+    }
+
+    /// Ce que la Rétention doit savoir de chaque Élément.
+    fn retention_candidates(&self) -> Result<Vec<RetentionCandidate>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, last_copied_at,
+                    byte_size + COALESCE(
+                        (SELECT SUM(b.byte_size) FROM item_binaries b WHERE b.item_id = items.id),
+                        0),
+                    pinned_at IS NOT NULL, collection_id IS NOT NULL
+             FROM items",
+        )?;
+        let candidates = stmt
+            .query_map([], |row| {
+                Ok(RetentionCandidate {
+                    id: ItemId(row.get(0)?),
+                    last_copied_at: Timestamp(row.get(1)?),
+                    size: row.get::<_, i64>(2)?.max(0) as u64,
+                    exemption: Exemption {
+                        pinned: row.get(3)?,
+                        in_collection: row.get(4)?,
+                    },
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(candidates)
+    }
+
+    /// Supprime ces Éléments et leurs binaires : les lignes dans une transaction, puis
+    /// les fichiers une fois la suppression validée.
+    fn delete_items(&mut self, ids: &[ItemId]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut binaries = Vec::new();
+        {
+            let mut select =
+                tx.prepare_cached("SELECT id FROM item_binaries WHERE item_id = ?1")?;
+            let mut delete_binaries =
+                tx.prepare_cached("DELETE FROM item_binaries WHERE item_id = ?1")?;
+            let mut delete_item = tx.prepare_cached("DELETE FROM items WHERE id = ?1")?;
+            for id in ids {
+                for binary in select.query_map([id.0], |row| row.get::<_, i64>(0))? {
+                    binaries.push(binary?);
+                }
+                delete_binaries.execute([id.0])?;
+                delete_item.execute([id.0])?;
+            }
+        }
+        tx.commit()?;
+        if let Some(dir) = self.binaries_dir.as_deref() {
+            for binary in binaries {
+                let path = binary_path(dir, binary);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => {
+                        eprintln!("pasty : binaire {} non supprimé : {error}", path.display());
+                    }
+                }
+            }
+        }
+        Ok(ids.len())
+    }
+
+    fn preference(&self, key: &str) -> Result<Option<String>> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
+
+    fn init(mut conn: Connection, binaries_dir: Option<PathBuf>) -> Result<Store> {
         // Une autre instance qui écrit au même moment fait attendre, pas échouer.
         conn.busy_timeout(Duration::from_secs(2))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
              INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1);",
         )?;
         migrate(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store { conn, binaries_dir })
     }
+}
+
+fn set_preference(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO preferences (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// Fichier du binaire d'identifiant `id`.
+fn binary_path(dir: &Path, id: i64) -> PathBuf {
+    dir.join(format!("{id}.bin"))
 }
 
 /// Fait passer la base de sa version à [`SCHEMA_VERSION`], une étape à la fois.
@@ -203,6 +414,20 @@ fn migrate(conn: &mut Connection) -> Result<()> {
              CREATE INDEX items_by_fingerprint ON items (fingerprint);
              CREATE INDEX items_by_recency ON items (last_copied_at DESC, id DESC);
              CREATE TABLE app_icons (bundle_id TEXT PRIMARY KEY, icon BLOB NOT NULL);",
+        )?;
+    }
+    if version < 3 {
+        // Épingles (#9) et Collections (#10) : la Rétention les épargne déjà.
+        tx.execute_batch(
+            "ALTER TABLE items ADD COLUMN pinned_at INTEGER;
+             ALTER TABLE items ADD COLUMN collection_id INTEGER;
+             CREATE TABLE item_binaries (
+                 id INTEGER PRIMARY KEY,
+                 item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+                 byte_size INTEGER NOT NULL
+             );
+             CREATE INDEX item_binaries_by_item ON item_binaries (item_id);
+             CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
     }
     tx.execute(
@@ -271,8 +496,14 @@ mod tests {
     fn reopening_a_file_store_keeps_the_schema_version() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join("pasty.sqlite");
-        assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 2);
-        assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 2);
+        assert_eq!(
+            Store::open(&path).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            Store::open(&path).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
     }
 
     #[test]
@@ -287,7 +518,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         store.capture_text("x", None, Timestamp(1)).unwrap();
         assert_eq!(store.recent(10, 100).unwrap().len(), 1);
     }
@@ -461,5 +692,262 @@ mod tests {
                 ("com.apple.Safari".to_string(), vec![3]),
             ]
         );
+    }
+
+    const DAY: i64 = 24 * 60 * 60 * 1_000;
+    const NOW: Timestamp = Timestamp(1_000 * DAY);
+
+    fn capture(store: &mut Store, text: &str, days_ago: i64) -> ItemId {
+        store
+            .capture_text(text, None, Timestamp(NOW.0 - days_ago * DAY))
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    fn texts(store: &Store) -> Vec<String> {
+        store
+            .recent(100, 100)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    }
+
+    fn pin(store: &Store, id: ItemId) {
+        store
+            .conn
+            .execute("UPDATE items SET pinned_at = 1 WHERE id = ?1", [id.0])
+            .unwrap();
+    }
+
+    fn put_in_collection(store: &Store, id: ItemId) {
+        store
+            .conn
+            .execute("UPDATE items SET collection_id = 7 WHERE id = ?1", [id.0])
+            .unwrap();
+    }
+
+    fn binary_rows(store: &Store) -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM item_binaries", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_version_2_database_file_is_migrated_without_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        // Schéma tel qu'écrit par la version 2 (issue #3), avec des données.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', 2);
+             CREATE TABLE items (
+                 id INTEGER PRIMARY KEY,
+                 text TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL,
+                 fingerprint INTEGER NOT NULL,
+                 app_bundle_id TEXT,
+                 app_name TEXT,
+                 first_copied_at INTEGER NOT NULL,
+                 last_copied_at INTEGER NOT NULL,
+                 uses INTEGER NOT NULL
+             );
+             CREATE INDEX items_by_fingerprint ON items (fingerprint);
+             CREATE INDEX items_by_recency ON items (last_copied_at DESC, id DESC);
+             CREATE TABLE app_icons (bundle_id TEXT PRIMARY KEY, icon BLOB NOT NULL);
+             INSERT INTO app_icons (bundle_id, icon) VALUES ('com.apple.Safari', x'0102');",
+        )
+        .unwrap();
+        let old = NOW.0 - 40 * DAY;
+        let recent = NOW.0 - DAY;
+        for (id, text, at, uses) in [(1, "vieux", old, 3), (2, "récent", recent, 1)] {
+            conn.execute(
+                "INSERT INTO items VALUES (?1, ?2, ?3, ?4, 'com.apple.Safari', 'Safari',
+                 ?5, ?5, ?6)",
+                params![id, text, text.len() as i64, fingerprint(text), at, uses],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 3);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "récent");
+        assert_eq!(items[1].text, "vieux");
+        assert_eq!(items[1].uses, 3);
+        assert_eq!(items[1].app, Some(safari()));
+        assert_eq!(items[1].first_copied_at, Timestamp(old));
+        assert!(store.has_app_icon("com.apple.Safari").unwrap());
+        assert_eq!(
+            store.retention_policy().unwrap(),
+            RetentionPolicy::default()
+        );
+        // La déduplication marche toujours sur les anciennes lignes.
+        let again = store
+            .capture_text("récent", None, Timestamp(NOW.0))
+            .unwrap()
+            .unwrap();
+        assert!(!again.is_new);
+        // Et la Rétention s'applique aux Éléments migrés.
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["récent"]);
+        drop(store);
+        assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 3);
+    }
+
+    #[test]
+    fn retention_preferences_default_then_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.retention_policy().unwrap(),
+            RetentionPolicy::default()
+        );
+        let policy = RetentionPolicy {
+            period: RetentionPeriod::OneWeek,
+            size_cap: 500_000_000,
+        };
+        store.set_retention_policy(policy).unwrap();
+        drop(store);
+        assert_eq!(
+            Store::open(&path).unwrap().retention_policy().unwrap(),
+            policy
+        );
+    }
+
+    #[test]
+    fn unreadable_preferences_fall_back_to_the_defaults() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO preferences VALUES ('retention_period', 'year'), ('size_cap', 'beaucoup');",
+            )
+            .unwrap();
+        assert_eq!(
+            store.retention_policy().unwrap(),
+            RetentionPolicy::default()
+        );
+    }
+
+    #[test]
+    fn an_item_older_than_a_month_is_deleted_with_its_binary() {
+        // Scénario 8.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let old = capture(&mut store, "vieux", 31);
+        let pinned = capture(&mut store, "épinglé", 180);
+        let recent = capture(&mut store, "récent", 2);
+        pin(&store, pinned);
+        let old_file = store.attach_binary(old, &[0; 64]).unwrap();
+        let pinned_file = store.attach_binary(pinned, &[1; 32]).unwrap();
+        let recent_file = store.attach_binary(recent, &[2; 16]).unwrap();
+        assert!(old_file.exists());
+        assert_eq!(store.binary_paths(old).unwrap(), vec![old_file.clone()]);
+
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["récent", "épinglé"]);
+        assert!(!old_file.exists());
+        assert!(store.binary_paths(old).unwrap().is_empty());
+        assert!(pinned_file.exists());
+        assert!(recent_file.exists());
+        assert_eq!(binary_rows(&store), 2);
+    }
+
+    #[test]
+    fn over_the_cap_the_oldest_items_go_with_their_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        store
+            .set_retention_policy(RetentionPolicy {
+                period: RetentionPeriod::Unlimited,
+                size_cap: 250,
+            })
+            .unwrap();
+        let oldest = capture(&mut store, "a", 3);
+        let older = capture(&mut store, "b", 2);
+        let newer = capture(&mut store, "c", 1);
+        let files = [oldest, older, newer].map(|id| store.attach_binary(id, &[0; 99]).unwrap());
+        // 3 × (1 + 99) = 300 octets pour un plafond de 250.
+        assert_eq!(store.total_size().unwrap(), 300);
+
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["c", "b"]);
+        assert!(!files[0].exists());
+        assert!(files[1].exists() && files[2].exists());
+        assert_eq!(store.total_size().unwrap(), 200);
+        // Sous le plafond : plus rien ne part.
+        assert_eq!(store.apply_retention(NOW).unwrap(), 0);
+    }
+
+    #[test]
+    fn pinned_and_collected_items_survive_the_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .set_retention_policy(RetentionPolicy {
+                period: RetentionPeriod::Unlimited,
+                size_cap: 2,
+            })
+            .unwrap();
+        let pinned = capture(&mut store, "p", 9);
+        let collected = capture(&mut store, "k", 8);
+        capture(&mut store, "x", 1);
+        pin(&store, pinned);
+        put_in_collection(&store, collected);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["k", "p"]);
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_only_pins_and_collections() {
+        // Scénario 11, sans la confirmation (#12).
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        // Du plus ancien au plus récent : une Capture passe toujours devant les autres.
+        let collected = capture(&mut store, "rangé", 6);
+        let pinned = capture(&mut store, "épinglé", 5);
+        capture(&mut store, "autre", 1);
+        let plain = capture(&mut store, "simple", 0);
+        pin(&store, pinned);
+        put_in_collection(&store, collected);
+        let plain_file = store.attach_binary(plain, &[0; 8]).unwrap();
+        let pinned_file = store.attach_binary(pinned, &[0; 8]).unwrap();
+
+        assert_eq!(store.clear_history().unwrap(), 2);
+        assert_eq!(texts(&store), ["épinglé", "rangé"]);
+        assert!(!plain_file.exists());
+        assert!(pinned_file.exists());
+        assert_eq!(binary_rows(&store), 1);
+        // Un Historique déjà vide (hors exemptés) le reste.
+        assert_eq!(store.clear_history().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_binary_file_already_gone_does_not_block_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let id = capture(&mut store, "x", 0);
+        let file = store.attach_binary(id, &[0; 4]).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(store.clear_history().unwrap(), 1);
+        assert!(texts(&store).is_empty());
+        assert_eq!(binary_rows(&store), 0);
+    }
+
+    #[test]
+    fn binaries_need_a_known_item_and_a_file_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        assert!(store.attach_binary(ItemId(42), &[0]).is_err());
+        assert_eq!(binary_rows(&store), 0);
+        let mut memory = Store::open_in_memory().unwrap();
+        let id = capture(&mut memory, "x", 0);
+        assert!(memory.attach_binary(id, &[0]).is_err());
     }
 }
