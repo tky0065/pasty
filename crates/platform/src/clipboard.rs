@@ -1,0 +1,150 @@
+//! Lecture du presse-papiers général de macOS et de l'app au premier plan (App source).
+
+use objc2::{AllocAnyThread, rc::Retained};
+use objc2_app_kit::{NSImage, NSPasteboard, NSRunningApplication, NSWorkspace};
+use objc2_foundation::{NSSize, NSString};
+
+/// Type uniforme du texte brut dans le presse-papiers (`NSPasteboardTypeString`).
+const PLAIN_TEXT_TYPE: &str = "public.utf8-plain-text";
+
+/// Côté visé des icônes d'apps, en pixels (16 pt en Retina, avec de la marge).
+pub const ICON_PIXELS: isize = 64;
+
+/// Détecte les changements du presse-papiers par son compteur (`changeCount`), qui
+/// augmente à chaque nouvelle copie, quelle que soit l'app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeTracker {
+    last: isize,
+}
+
+impl ChangeTracker {
+    /// Part du compteur actuel : ce qui est déjà dans le presse-papiers ne compte pas.
+    pub fn new(current: isize) -> ChangeTracker {
+        ChangeTracker { last: current }
+    }
+
+    /// Vrai une seule fois par nouvelle valeur du compteur.
+    pub fn changed(&mut self, current: isize) -> bool {
+        let changed = current != self.last;
+        self.last = current;
+        changed
+    }
+}
+
+/// Un texte qui vient d'être copié, avec l'app au premier plan à ce moment-là.
+pub struct Copied {
+    pub text: String,
+    pub app: Option<FrontApp>,
+}
+
+/// Application au premier plan au moment d'une copie.
+pub struct FrontApp {
+    pub bundle_id: Option<String>,
+    pub name: String,
+    running: Retained<NSRunningApplication>,
+}
+
+impl FrontApp {
+    /// L'application actuellement au premier plan, si macOS en signale une.
+    pub fn frontmost() -> Option<FrontApp> {
+        let running = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let bundle_id = running.bundleIdentifier().map(|id| id.to_string());
+        let name = running
+            .localizedName()
+            .map(|name| name.to_string())
+            .or_else(|| bundle_id.clone())?;
+        Some(FrontApp {
+            bundle_id,
+            name,
+            running,
+        })
+    }
+
+    /// Icône de l'app, réduite à une seule image d'environ [`ICON_PIXELS`] de côté,
+    /// au format TIFF (que GPUI sait afficher).
+    pub fn icon_tiff(&self) -> Option<Vec<u8>> {
+        let icon = self.running.icon()?;
+        // Une icône d'app contient une image par taille (16 à 1 024 px) : ne garder que
+        // la plus petite qui atteint la taille visée, pour une base légère.
+        let reps = icon.representations();
+        let best = reps
+            .iter()
+            .filter(|rep| rep.pixelsWide() >= ICON_PIXELS)
+            .min_by_key(|rep| rep.pixelsWide())
+            .or_else(|| reps.iter().max_by_key(|rep| rep.pixelsWide()))?;
+        let side = ICON_PIXELS as f64 / 2.;
+        let small = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
+        small.addRepresentation(&best);
+        small.TIFFRepresentation().map(|data| data.to_vec())
+    }
+}
+
+/// Surveille le presse-papiers général. À interroger régulièrement : macOS ne prévient
+/// pas des copies.
+pub struct ClipboardWatcher {
+    pasteboard: Retained<NSPasteboard>,
+    tracker: ChangeTracker,
+}
+
+impl ClipboardWatcher {
+    pub fn new() -> ClipboardWatcher {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let tracker = ChangeTracker::new(pasteboard.changeCount());
+        ClipboardWatcher {
+            pasteboard,
+            tracker,
+        }
+    }
+
+    /// Le texte copié depuis le dernier appel, s'il y en a un. Une copie sans texte brut
+    /// (image seule, fichier…) est ignorée pour l'instant.
+    pub fn poll(&mut self) -> Option<Copied> {
+        if !self.tracker.changed(self.pasteboard.changeCount()) {
+            return None;
+        }
+        let text = self
+            .pasteboard
+            .stringForType(&NSString::from_str(PLAIN_TEXT_TYPE))?
+            .to_string();
+        Some(Copied {
+            text,
+            app: FrontApp::frontmost(),
+        })
+    }
+}
+
+impl Default for ClipboardWatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_reported_once() {
+        let mut tracker = ChangeTracker::new(5);
+        assert!(!tracker.changed(5));
+        assert!(tracker.changed(6));
+        assert!(!tracker.changed(6));
+        assert!(tracker.changed(9));
+    }
+
+    #[test]
+    fn the_frontmost_app_icon_is_a_small_tiff() {
+        // Il y a toujours une app au premier plan dans une session macOS ouverte.
+        let Some(app) = FrontApp::frontmost() else {
+            return;
+        };
+        assert!(!app.name.is_empty());
+        let tiff = app.icon_tiff().expect("icône");
+        assert!(tiff.starts_with(b"MM\0*") || tiff.starts_with(b"II*\0"));
+        assert!(
+            tiff.len() < 200_000,
+            "icône trop lourde : {} octets",
+            tiff.len()
+        );
+    }
+}

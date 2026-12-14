@@ -1,27 +1,137 @@
 //! pasty : gestionnaire de presse-papiers macOS.
 //!
-//! Point d'entrée : installe l'icône de barre des menus et le raccourci global, puis
-//! affiche ou masque le Panneau à la demande.
+//! Point d'entrée : installe l'icône de barre des menus et le raccourci global, capture
+//! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande.
 
+mod data_dir;
+mod format;
+mod history;
 mod i18n;
 mod panel;
+mod theme;
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures::{StreamExt, channel::mpsc};
-use gpui::{ActivationPolicy, App, AppContext, AsyncApp, SharedString};
-use pasty_core::resolve_language;
-use pasty_platform::{GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp, Shortcut};
+use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
+use pasty_core::{AppSource, Timestamp, resolve_language};
+use pasty_platform::{
+    ClipboardWatcher, Copied, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp,
+    Shortcut,
+};
+use pasty_store::Store;
 
 use crate::{
     i18n::Catalog,
-    panel::{Panel, PanelWindow},
+    panel::{AppIcons, Panel, PanelContent, PanelWindow},
 };
+
+/// Intervalle entre deux lectures du presse-papiers : macOS ne signale pas les copies.
+const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
+
+/// Variable d'environnement qui affiche le temps d'ouverture du Panneau.
+const TIMING_VAR: &str = "PASTY_TIMING";
+
+/// Nombre d'Éléments chargés à l'ouverture du Panneau.
+const PANEL_HISTORY_LIMIT: usize = 1_000;
+
+/// État partagé par la Capture et le Panneau, sur le thread principal.
+struct History {
+    store: Option<Store>,
+    icons: AppIcons,
+}
+
+impl History {
+    fn open() -> History {
+        let store = data_dir::database_path()
+            .ok_or_else(|| anyhow::anyhow!("dossier personnel introuvable"))
+            .and_then(|path| Store::open(&path));
+        let store = match store {
+            Ok(store) => Some(store),
+            Err(error) => {
+                eprintln!("pasty : Historique indisponible, rien ne sera conservé : {error:#}");
+                None
+            }
+        };
+        let icons = store
+            .as_ref()
+            .and_then(|store| store.app_icons().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(bundle_id, icon)| (bundle_id, tiff_image(icon)))
+            .collect();
+        History { store, icons }
+    }
+
+    /// Enregistre une copie, et l'icône de son App source si elle manque encore.
+    fn capture(&mut self, copied: Copied) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        let app = copied.app.as_ref().map(|app| AppSource {
+            bundle_id: app.bundle_id.clone(),
+            name: app.name.clone(),
+        });
+        if let Err(error) = store.capture_text(&copied.text, app.as_ref(), Timestamp::now()) {
+            eprintln!("pasty : Capture impossible : {error:#}");
+            return;
+        }
+        let Some((front, bundle_id)) = copied
+            .app
+            .as_ref()
+            .and_then(|app| Some((app, app.bundle_id.clone()?)))
+        else {
+            return;
+        };
+        if self.icons.contains_key(&bundle_id) || store.has_app_icon(&bundle_id).unwrap_or(true) {
+            return;
+        }
+        if let Some(icon) = front.icon_tiff() {
+            match store.save_app_icon(&bundle_id, &icon) {
+                Ok(()) => {
+                    self.icons.insert(bundle_id, tiff_image(icon));
+                }
+                Err(error) => eprintln!("pasty : icône de {bundle_id} non enregistrée : {error:#}"),
+            }
+        }
+    }
+
+    fn panel_content(&self) -> PanelContent {
+        let items = self
+            .store
+            .as_ref()
+            .map(|store| store.recent(PANEL_HISTORY_LIMIT))
+            .transpose()
+            .unwrap_or_else(|error| {
+                eprintln!("pasty : lecture de l'Historique impossible : {error:#}");
+                None
+            })
+            .unwrap_or_default();
+        PanelContent {
+            items,
+            icons: self.icons.clone(),
+            today: Timestamp::now().local_date(),
+        }
+    }
+}
+
+fn tiff_image(bytes: Vec<u8>) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Tiff, bytes))
+}
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         cx.set_activation_policy(ActivationPolicy::Accessory);
         Panel::bind_keys(cx);
 
-        let catalog = Catalog::load(resolve_language(sys_locale::get_locale().as_deref()));
+        let catalog = Rc::new(Catalog::load(resolve_language(
+            sys_locale::get_locale().as_deref(),
+        )));
         let (events_tx, events) = mpsc::unbounded();
 
         let labels = MenuLabels {
@@ -44,20 +154,37 @@ fn main() {
             }
         };
 
-        let empty_label: SharedString = catalog.t("panel.empty").to_owned().into();
+        let history = Rc::new(RefCell::new(History::open()));
+        cx.spawn({
+            let history = history.clone();
+            async move |cx| capture_loop(history, cx).await
+        })
+        .detach();
         cx.spawn(async move |cx| {
             // Garder l'icône et le raccourci vivants aussi longtemps que l'app.
             let _platform = (menu_bar, shortcut);
-            run_event_loop(events, empty_label, cx).await;
+            run_event_loop(events, history, catalog, cx).await;
         })
         .detach();
     });
 }
 
+/// Capture chaque nouveau texte copié, tant que l'app tourne.
+async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
+    let mut watcher = ClipboardWatcher::new();
+    loop {
+        cx.background_executor().timer(CLIPBOARD_POLL).await;
+        if let Some(copied) = watcher.poll() {
+            history.borrow_mut().capture(copied);
+        }
+    }
+}
+
 /// Traite les demandes du système jusqu'à la fin de l'app.
 async fn run_event_loop(
     mut events: mpsc::UnboundedReceiver<PlatformEvent>,
-    empty_label: SharedString,
+    history: Rc<RefCell<History>>,
+    catalog: Rc<Catalog>,
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
@@ -74,17 +201,25 @@ async fn run_event_loop(
                 {
                     continue;
                 }
-                let label = empty_label.clone();
                 // À retenir avant d'activer pasty, qui deviendrait sinon l'app au premier plan.
                 let previous_app = PreviousApp::capture();
+                let content = history.borrow().panel_content();
+                let catalog = catalog.clone();
+                let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| Panel::new(label, previous_app, window, cx))
+                        cx.new(|cx| Panel::new(content, catalog, previous_app, window, cx))
                     })
                 });
                 match opening.await {
-                    Ok(window) => panel = Some(window),
+                    Ok(window) => {
+                        // Mesure de l'objectif « Panneau ouvert en moins de 50 ms ».
+                        if std::env::var_os(TIMING_VAR).is_some() {
+                            eprintln!("pasty : Panneau ouvert en {:?}", started.elapsed());
+                        }
+                        panel = Some(window);
+                    }
                     Err(error) => eprintln!("pasty : ouverture du Panneau impossible : {error:#}"),
                 }
             }

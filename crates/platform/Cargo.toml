@@ -1,6 +1,6 @@
 [package]
 name = "pasty-platform"
-description = "Intégration macOS : barre des menus, raccourci global."
+description = "Intégration macOS : barre des menus, raccourci global, presse-papiers."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ tray-icon.workspace = true
 global-hotkey.workspace = true
 objc2-app-kit.workspace = true
 objc2.workspace = true
+objc2-foundation.workspace = true
 
 [lints]
 workspace = true
