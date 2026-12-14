@@ -1,7 +1,7 @@
 //! Couleurs du Panneau, en clair et en sombre (voir `DESIGN.md`).
 //!
-//! Un cahier ligné : fond papier froid (graphite en sombre), filets d'un point, et une
-//! seule couleur franche, le surligneur, réservée à l'Élément sélectionné.
+//! Un cahier ligné : fond papier froid (graphite bleuté en sombre), filets d'un point, et
+//! une seule couleur franche, le surligneur jaune, réservée à l'Élément sélectionné.
 
 use gpui::{Hsla, WindowAppearance, rgb};
 
@@ -28,38 +28,42 @@ pub struct Theme {
     pub marker_ink: Hsla,
     /// Fond des touches dans la barre d'aide et des icônes absentes.
     pub key: Hsla,
+    /// Repère de défilement de la liste.
+    pub thumb: Hsla,
 }
 
 impl Theme {
     /// Palette claire, papier froid et surligneur jaune.
     pub fn light() -> Theme {
         Theme {
-            shell: rgb(0xeceee8).into(),
-            list: rgb(0xf3f4f0).into(),
-            preview: rgb(0xfbfbf9).into(),
-            rule: rgb(0xd7dad1).into(),
-            ink: rgb(0x1c1e1a).into(),
-            ink_muted: rgb(0x5f645b).into(),
-            hover: rgb(0xe6e9e1).into(),
+            shell: rgb(0xeceff3).into(),
+            list: rgb(0xf4f6f9).into(),
+            preview: rgb(0xfcfdfe).into(),
+            rule: rgb(0xd5dae2).into(),
+            ink: rgb(0x1b1e23).into(),
+            ink_muted: rgb(0x5b6270).into(),
+            hover: rgb(0xe6e9ef).into(),
             marker: rgb(0xf7e36a).into(),
-            marker_ink: rgb(0x1c1e1a).into(),
-            key: rgb(0xdfe2d9).into(),
+            marker_ink: rgb(0x1b1e23).into(),
+            key: rgb(0xdfe3ea).into(),
+            thumb: rgb(0xc3c9d2).into(),
         }
     }
 
-    /// Palette sombre, graphite et surligneur ocre.
+    /// Palette sombre, graphite bleuté et le même surligneur, à peine adouci.
     pub fn dark() -> Theme {
         Theme {
-            shell: rgb(0x1a1b19).into(),
-            list: rgb(0x1f201d).into(),
-            preview: rgb(0x161715).into(),
-            rule: rgb(0x31342e).into(),
-            ink: rgb(0xecede7).into(),
-            ink_muted: rgb(0xa2a69b).into(),
-            hover: rgb(0x292b27).into(),
-            marker: rgb(0x5c5216).into(),
-            marker_ink: rgb(0xfaf6dc).into(),
-            key: rgb(0x2d2f2a).into(),
+            shell: rgb(0x1a1c20).into(),
+            list: rgb(0x1f2125).into(),
+            preview: rgb(0x15171a).into(),
+            rule: rgb(0x30343b).into(),
+            ink: rgb(0xeceef2).into(),
+            ink_muted: rgb(0xa1a7b2).into(),
+            hover: rgb(0x2a2d33).into(),
+            marker: rgb(0xd9c24f).into(),
+            marker_ink: rgb(0x1b1e23).into(),
+            key: rgb(0x2e3238).into(),
+            thumb: rgb(0x454a53).into(),
         }
     }
 
@@ -107,6 +111,13 @@ mod tests {
                 assert!(contrast(theme.ink_muted, surface) >= 4.5, "{theme:?}");
             }
             assert!(contrast(theme.marker_ink, theme.marker) >= 7.0);
+            // Le surligneur se voit d'un coup d'œil sur la liste.
+            assert!(contrast(theme.marker, theme.list) >= 1.15);
+            // Fonds froids : le bleu domine le rouge dans les neutres.
+            for neutral in [theme.shell, theme.list, theme.preview] {
+                let c = neutral.to_rgb();
+                assert!(c.b >= c.r, "{neutral:?}");
+            }
         }
     }
 

@@ -108,6 +108,10 @@ impl Panel {
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         let rows = Rows::new(&content.items, content.today);
         let list = ListState::new(rows.rows.len(), ListAlignment::Top, px(200.));
+        // Le repère de défilement est dessiné par le Panneau : le redessiner à chaque
+        // défilement de la liste.
+        let panel = cx.entity_id();
+        list.set_scroll_handler(move |_, _, cx| cx.notify(panel));
         Panel {
             focus,
             catalog,
@@ -174,7 +178,11 @@ impl Panel {
     ) -> AnyElement {
         let theme = Theme::for_appearance(window.appearance());
         match self.rows.rows[row] {
+            // Chaque jour s'ouvre sur un filet, comme une nouvelle date dans un cahier.
             Row::Day(bucket) => div()
+                .when(row > 0, |header| {
+                    header.mt(px(8.)).border_t_1().border_color(theme.rule)
+                })
                 .px(px(16.))
                 .pt(px(16.))
                 .pb(px(4.))
@@ -241,13 +249,40 @@ impl Panel {
                 .size(px(ICON_SIZE))
                 .flex_none()
                 .into_any_element(),
+            // Sans icône : l'initiale de l'app, ou une pastille vide si elle est inconnue.
             None => div()
                 .size(px(ICON_SIZE))
                 .flex_none()
                 .rounded(px(4.))
                 .bg(theme.key)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.ink_muted)
+                .children(item.app.as_ref().and_then(|app| monogram(&app.name)))
                 .into_any_element(),
         }
+    }
+
+    /// Repère de défilement : montre qu'il y a plus de lignes et où l'on se trouve.
+    /// Absent quand toute la liste tient à l'écran.
+    fn render_scroll_thumb(&self, theme: &Theme) -> Option<impl IntoElement> {
+        let viewport = f32::from(self.list.viewport_bounds().size.height);
+        let max = f32::from(self.list.max_offset_for_scrollbar().y);
+        let offset = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        let (top, height) = scroll_thumb(viewport, max, offset)?;
+        Some(
+            div()
+                .absolute()
+                .right(px(2.))
+                .top(px(top))
+                .w(px(4.))
+                .h(px(height))
+                .rounded(px(2.))
+                .bg(theme.thumb),
+        )
     }
 
     fn render_preview(&self, item: &Item, theme: &Theme) -> impl IntoElement {
@@ -412,11 +447,13 @@ impl Render for Panel {
                         .bg(theme.list)
                         .border_r_1()
                         .border_color(theme.rule)
+                        .relative()
                         .child(
                             list(self.list.clone(), cx.processor(Self::render_row))
                                 .size_full()
                                 .pb(px(8.)),
-                        ),
+                        )
+                        .children(self.render_scroll_thumb(&theme)),
                 )
                 .child(self.render_preview(item, &theme))
                 .into_any_element(),
@@ -467,6 +504,27 @@ fn summary(text: &str) -> String {
     summary
 }
 
+/// Position et hauteur du repère de défilement, pour une vue de `viewport` points sur un
+/// contenu qui défile de `max` points, déjà défilé de `offset`.
+fn scroll_thumb(viewport: f32, max: f32, offset: f32) -> Option<(f32, f32)> {
+    const MIN_THUMB: f32 = 24.;
+    const INSET: f32 = 4.;
+    if viewport <= 0. || max <= 0. {
+        return None;
+    }
+    let track = viewport - 2. * INSET;
+    let height = (track * viewport / (viewport + max)).clamp(MIN_THUMB.min(track), track);
+    let top = INSET + (track - height) * (offset / max).clamp(0., 1.);
+    Some((top, height))
+}
+
+/// Initiale d'une app sans icône (« M » pour Mail).
+fn monogram(name: &str) -> Option<String> {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+}
+
 /// Texte d'une ligne de la liste ; un Élément fait seulement d'espaces reste visible.
 fn row_label(text: &str, catalog: &Catalog) -> String {
     let summary = summary(text);
@@ -498,6 +556,25 @@ mod tests {
         assert_eq!(summary(" \n "), "");
         let long = "mot ".repeat(500);
         assert!(summary(&long).chars().count() < ROW_CHARS + 10);
+    }
+
+    #[test]
+    fn the_scroll_thumb_follows_the_offset_and_hides_when_everything_fits() {
+        assert_eq!(scroll_thumb(400., 0., 0.), None);
+        assert_eq!(scroll_thumb(0., 100., 0.), None);
+        let (top, height) = scroll_thumb(400., 400., 0.).unwrap();
+        assert_eq!((top, height), (4., 196.));
+        let (bottom, _) = scroll_thumb(400., 400., 400.).unwrap();
+        assert_eq!(bottom, 4. + 392. - 196.);
+        // Une très longue liste garde un repère saisissable.
+        assert_eq!(scroll_thumb(400., 1_000_000., 0.).unwrap().1, 24.);
+    }
+
+    #[test]
+    fn app_monograms_use_the_first_letter() {
+        assert_eq!(monogram("mail").as_deref(), Some("M"));
+        assert_eq!(monogram("  1Password").as_deref(), Some("1"));
+        assert_eq!(monogram("…"), None);
     }
 
     #[test]
