@@ -123,9 +123,7 @@ impl ClipboardWatcher {
             app: FrontApp::frontmost(),
         })
     }
-}
 
-impl ClipboardWatcher {
     /// Remplace le contenu du presse-papiers par `text`, sans que ce changement soit
     /// ensuite signalé comme une copie. Renvoie `false` si macOS l'a refusé.
     pub fn write_text(&mut self, text: &str) -> bool {

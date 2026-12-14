@@ -23,8 +23,27 @@ const V_KEY: CGKeyCode = 9;
 
 /// Vrai si macOS autorise pasty à simuler des frappes (permission Accessibilité).
 /// Relu à chaque appel : l'utilisateur peut l'accorder pendant que pasty tourne.
+/// `AXIsProcessTrusted` suit les changements en direct ; `CGPreflightPostEventAccess`
+/// couvre une autorisation donnée seulement pour l'envoi d'évènements.
 pub fn accessibility_granted() -> bool {
-    !forced_off(std::env::var_os(ACCESSIBILITY_VAR)) && CGPreflightPostEventAccess()
+    !forced_off(std::env::var_os(ACCESSIBILITY_VAR))
+        && (ax::process_trusted() || CGPreflightPostEventAccess())
+}
+
+/// `AXIsProcessTrusted`, dont la liaison objc2 est marquée `unsafe` faute d'audit.
+#[allow(unsafe_code)]
+mod ax {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        /// Renvoie un `Boolean` (octet) ; sans argument ni effet de bord.
+        fn AXIsProcessTrusted() -> u8;
+    }
+
+    pub fn process_trusted() -> bool {
+        // SAFETY : fonction C sans argument, qui ne fait que lire l'autorisation TCC du
+        // processus et renvoie un octet.
+        unsafe { AXIsProcessTrusted() != 0 }
+    }
 }
 
 /// Vrai si la variable [`ACCESSIBILITY_VAR`] demande de faire comme si la permission
@@ -70,6 +89,12 @@ mod tests {
         assert!(!forced_off(Some("on".into())));
         assert!(!forced_off(Some("".into())));
         assert!(!forced_off(None));
+    }
+
+    #[test]
+    fn the_permission_check_does_not_crash() {
+        // La valeur dépend de la machine ; l'appel doit seulement aboutir.
+        let _ = ax::process_trusted();
     }
 
     #[test]

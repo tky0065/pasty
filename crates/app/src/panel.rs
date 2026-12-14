@@ -10,7 +10,7 @@ use chrono::NaiveDate;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
     ListAlignment, ListState, SharedString, Subscription, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
+    WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
 };
 use pasty_core::{Item, ItemId};
 use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
@@ -149,10 +149,11 @@ impl Panel {
     /// Ferme le Panneau et rend le focus à l'app qui était au premier plan avant lui ;
     /// sans cela, la frappe suivante de l'utilisateur n'irait nulle part.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
+        let closing = window.window_handle().window_id();
         window.remove_window();
         let restored = self.previous_app.take().is_some_and(|app| app.restore());
         if !restored {
-            cx.hide();
+            hide_unless_other_windows(closing, cx);
         }
     }
 
@@ -170,20 +171,16 @@ impl Panel {
         if !(self.copier)(item.id) {
             return;
         }
+        let closing = window.window_handle().window_id();
         window.remove_window();
-        // Sans app où revenir (ou si elle a quitté), l'Élément reste simplement copié.
-        let Some(app) = self.previous_app.take() else {
-            cx.hide();
-            return;
-        };
-        if !app.restore() {
-            cx.hide();
-            return;
-        }
-        if accessibility_granted() {
-            paste_when_frontmost(app, cx);
-        } else {
-            notice::show(self.catalog.clone(), cx);
+        let restored = self.previous_app.take().filter(PreviousApp::restore);
+        match (
+            after_copy(restored.is_some(), accessibility_granted()),
+            restored,
+        ) {
+            (AfterCopy::Paste, Some(app)) => paste_when_frontmost(app, self.catalog.clone(), cx),
+            (AfterCopy::Notice, _) => notice::show(self.catalog.clone(), cx),
+            _ => hide_unless_other_windows(closing, cx),
         }
     }
 
@@ -556,7 +553,7 @@ impl Render for Panel {
 
 /// Simule ⌘V dès que l'app précédente est revenue au premier plan ; sinon, la frappe
 /// irait à une autre app. Abandonne au bout d'une seconde.
-fn paste_when_frontmost(app: PreviousApp, cx: &mut App) {
+fn paste_when_frontmost(app: PreviousApp, catalog: Rc<Catalog>, cx: &mut App) {
     cx.spawn(async move |cx| {
         for _ in 0..FRONTMOST_POLLS {
             if app.is_frontmost() {
@@ -568,9 +565,43 @@ fn paste_when_frontmost(app: PreviousApp, cx: &mut App) {
             }
             cx.background_executor().timer(FRONTMOST_POLL).await;
         }
+        // Pas de frappe à l'aveugle : l'Élément est copié, l'utilisateur colle lui-même.
         eprintln!("pasty : l'app précédente n'est pas revenue au premier plan, collage annulé");
+        cx.update(|cx| notice::show(catalog, cx));
     })
     .detach();
+}
+
+/// Ce que ⏎ fait une fois l'Élément copié.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterCopy {
+    /// Simuler ⌘V dans l'app précédente, revenue au premier plan.
+    Paste,
+    /// Sans la permission Accessibilité : inviter à appuyer sur ⌘V.
+    Notice,
+    /// Aucune app où revenir : l'Élément reste simplement copié.
+    CopyOnly,
+}
+
+/// `restored` : l'app précédente existe et revient au premier plan.
+fn after_copy(restored: bool, granted: bool) -> AfterCopy {
+    match (restored, granted) {
+        (false, _) => AfterCopy::CopyOnly,
+        (true, true) => AfterCopy::Paste,
+        (true, false) => AfterCopy::Notice,
+    }
+}
+
+/// Rend la main quand aucune app n'est à réactiver : masque pasty, sauf si une autre de
+/// ses fenêtres (l'Accueil, une mention) est ouverte et doit rester visible.
+fn hide_unless_other_windows(closing: WindowId, cx: &mut App) {
+    if !cx
+        .windows()
+        .iter()
+        .any(|window| window.window_id() != closing)
+    {
+        cx.hide();
+    }
 }
 
 /// Libellé de ⏎ dans la barre d'aide : sans la permission, ⏎ copie seulement.
@@ -672,6 +703,14 @@ mod tests {
         assert_eq!(monogram("mail").as_deref(), Some("M"));
         assert_eq!(monogram("  1Password").as_deref(), Some("1"));
         assert_eq!(monogram("…"), None);
+    }
+
+    #[test]
+    fn enter_pastes_only_into_a_restored_app_with_the_permission() {
+        assert_eq!(after_copy(true, true), AfterCopy::Paste);
+        assert_eq!(after_copy(true, false), AfterCopy::Notice);
+        assert_eq!(after_copy(false, true), AfterCopy::CopyOnly);
+        assert_eq!(after_copy(false, false), AfterCopy::CopyOnly);
     }
 
     #[test]

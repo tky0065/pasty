@@ -1,7 +1,11 @@
 //! Accueil du premier lancement : ce que fait pasty, la permission Accessibilité dont le
 //! collage a besoin (détectée en direct) et le lancement à l'ouverture de session.
 
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, Context, FocusHandle, FontWeight, KeyBinding, PathBuilder, Task, TitlebarOptions,
@@ -22,6 +26,10 @@ const KEY_CONTEXT: &str = "Welcome";
 /// Taille du contenu de la fenêtre, en points.
 const WELCOME_SIZE: (f32, f32) = (480., 476.);
 
+/// Après l'ouverture ou un retour au premier plan, ⏎ est ignoré ce temps-là : une
+/// frappe destinée à une autre app ne doit pas valider l'Accueil.
+const KEY_GRACE: Duration = Duration::from_millis(600);
+
 /// Intervalle entre deux lectures de la permission Accessibilité.
 const PERMISSION_POLL: Duration = Duration::from_secs(1);
 
@@ -34,16 +42,15 @@ pub struct Welcome {
     granted: bool,
     launch_at_login: bool,
     finished: bool,
+    /// ⏎ n'est pris en compte qu'à partir de cet instant (voir [`KEY_GRACE`]).
+    keys_from: Instant,
     _poll: Task<()>,
 }
 
 impl Welcome {
     /// Enregistre les raccourcis de l'Accueil ; à appeler une fois au lancement.
     pub fn bind_keys(cx: &mut App) {
-        cx.bind_keys([
-            KeyBinding::new("enter", Start, Some(KEY_CONTEXT)),
-            KeyBinding::new("escape", Start, Some(KEY_CONTEXT)),
-        ]);
+        cx.bind_keys([KeyBinding::new("enter", Start, Some(KEY_CONTEXT))]);
     }
 
     /// Ouvre l'Accueil au premier plan.
@@ -94,6 +101,7 @@ impl Welcome {
                 let granted = accessibility_granted();
                 let updated = this.update(cx, |this, cx| {
                     if granted && !this.granted {
+                        this.keys_from = Instant::now() + KEY_GRACE;
                         cx.activate(true);
                     }
                     if granted != this.granted {
@@ -113,6 +121,7 @@ impl Welcome {
             granted: accessibility_granted(),
             launch_at_login: true,
             finished: false,
+            keys_from: Instant::now() + KEY_GRACE,
             _poll: poll,
         }
     }
@@ -131,7 +140,14 @@ impl Welcome {
         }
     }
 
-    fn start(&mut self, _: &Start, window: &mut Window, _: &mut Context<Self>) {
+    /// ⏎ : comme « Commencer », sauf juste après l'apparition de l'Accueil.
+    fn start_from_keyboard(&mut self, _: &Start, window: &mut Window, cx: &mut Context<Self>) {
+        if Instant::now() >= self.keys_from {
+            self.start(window, cx);
+        }
+    }
+
+    fn start(&mut self, window: &mut Window, _: &mut Context<Self>) {
         self.finish();
         window.remove_window();
     }
@@ -355,7 +371,7 @@ impl Welcome {
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .hover(|button| button.opacity(0.9))
-                    .on_click(cx.listener(|this, _, window, cx| this.start(&Start, window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                     .child(self.catalog.t("welcome.start").to_owned())
                     .child(div().text_size(px(11.)).opacity(0.7).child("⏎")),
             )
@@ -368,7 +384,7 @@ impl Render for Welcome {
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::start))
+            .on_action(cx.listener(Self::start_from_keyboard))
             .size_full()
             .flex()
             .flex_col()
