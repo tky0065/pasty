@@ -92,6 +92,7 @@ mod tests {
         Item {
             id: ItemId(day.into()),
             text: format!("t{day}"),
+            byte_size: 3,
             app: None,
             first_copied_at: at,
             last_copied_at: at,

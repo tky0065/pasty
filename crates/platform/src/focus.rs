@@ -23,7 +23,7 @@ impl PreviousApp {
 }
 
 /// Vrai si l'application au premier plan (`frontmost`) existe et n'est pas pasty (`own`).
-fn is_other_app(frontmost: Option<i32>, own: i32) -> bool {
+pub(crate) fn is_other_app(frontmost: Option<i32>, own: i32) -> bool {
     frontmost.is_some_and(|pid| pid != own)
 }
 

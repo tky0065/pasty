@@ -1,6 +1,6 @@
 //! Persistance SQLite locale de l'Historique (ADR 0003).
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use pasty_core::{AppSource, Item, ItemId, Timestamp, fingerprint, is_capturable};
@@ -62,6 +62,12 @@ impl Store {
             return Ok(None);
         }
         let tx = self.conn.transaction()?;
+        // Une copie passe toujours devant les précédentes, même si l'horloge a reculé.
+        let newest: Option<i64> =
+            tx.query_row("SELECT MAX(last_copied_at) FROM items", [], |row| {
+                row.get(0)
+            })?;
+        let now = Timestamp(newest.map_or(now.0, |newest| now.0.max(newest + 1)));
         let captured = match find_by_text(&tx, text)? {
             Some(existing) => {
                 let item = existing.recopied(app.cloned(), now);
@@ -83,10 +89,12 @@ impl Store {
             }
             None => {
                 tx.execute(
-                    "INSERT INTO items (text, fingerprint, app_bundle_id, app_name,
-                     first_copied_at, last_copied_at, uses) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)",
+                    "INSERT INTO items (text, byte_size, fingerprint, app_bundle_id, app_name,
+                     first_copied_at, last_copied_at, uses)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
                     params![
                         text,
+                        text.len() as i64,
                         fingerprint(text),
                         app.and_then(|a| a.bundle_id.as_deref()),
                         app.map(|a| a.name.as_str()),
@@ -103,13 +111,17 @@ impl Store {
         Ok(Some(captured))
     }
 
-    /// Les `limit` Éléments les plus récemment copiés, du plus récent au plus ancien.
-    pub fn recent(&self, limit: usize) -> Result<Vec<Item>> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ITEM_COLUMNS} FROM items ORDER BY last_copied_at DESC, id DESC LIMIT ?1"
-        ))?;
+    /// Les `limit` Éléments les plus récemment copiés, du plus récent au plus ancien,
+    /// avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
+    /// pas besoin de tout lire pour s'ouvrir vite.
+    pub fn recent(&self, limit: usize, max_chars: usize) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, substr(text, 1, ?2), byte_size, app_bundle_id, app_name,
+             first_copied_at, last_copied_at, uses
+             FROM items ORDER BY last_copied_at DESC, id DESC LIMIT ?1",
+        )?;
         let items = stmt
-            .query_map([limit as i64], read_item)?
+            .query_map(params![limit as i64, max_chars as i64], read_item)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
     }
@@ -150,6 +162,8 @@ impl Store {
     }
 
     fn init(mut conn: Connection) -> Result<Store> {
+        // Une autre instance qui écrit au même moment fait attendre, pas échouer.
+        conn.busy_timeout(Duration::from_secs(2))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -178,6 +192,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             "CREATE TABLE items (
                  id INTEGER PRIMARY KEY,
                  text TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL,
                  fingerprint INTEGER NOT NULL,
                  app_bundle_id TEXT,
                  app_name TEXT,
@@ -199,18 +214,19 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 }
 
 const ITEM_COLUMNS: &str =
-    "id, text, app_bundle_id, app_name, first_copied_at, last_copied_at, uses";
+    "id, text, byte_size, app_bundle_id, app_name, first_copied_at, last_copied_at, uses";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
-    let bundle_id: Option<String> = row.get(2)?;
-    let name: Option<String> = row.get(3)?;
+    let bundle_id: Option<String> = row.get(3)?;
+    let name: Option<String> = row.get(4)?;
     Ok(Item {
         id: ItemId(row.get(0)?),
         text: row.get(1)?,
+        byte_size: row.get(2)?,
         app: name.map(|name| AppSource { bundle_id, name }),
-        first_copied_at: Timestamp(row.get(4)?),
-        last_copied_at: Timestamp(row.get(5)?),
-        uses: row.get(6)?,
+        first_copied_at: Timestamp(row.get(5)?),
+        last_copied_at: Timestamp(row.get(6)?),
+        uses: row.get(7)?,
     })
 }
 
@@ -273,7 +289,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         assert_eq!(store.schema_version().unwrap(), 2);
         store.capture_text("x", None, Timestamp(1)).unwrap();
-        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.recent(10, 100).unwrap().len(), 1);
     }
 
     #[test]
@@ -303,7 +319,7 @@ mod tests {
         assert!(captured.is_new);
         drop(store);
 
-        let items = Store::open(&path).unwrap().recent(10).unwrap();
+        let items = Store::open(&path).unwrap().recent(10, 100).unwrap();
         assert_eq!(items.len(), 1);
         let item = &items[0];
         assert_eq!(item.id, captured.id);
@@ -334,7 +350,7 @@ mod tests {
             }
         );
 
-        let items = store.recent(10).unwrap();
+        let items = store.recent(10, 100).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "Bonjour");
         assert_eq!(items[0].uses, 2);
@@ -352,7 +368,7 @@ mod tests {
             let captured = store.capture_text(text, None, Timestamp(i as i64)).unwrap();
             assert!(captured.unwrap().is_new);
         }
-        assert_eq!(store.recent(10).unwrap().len(), 3);
+        assert_eq!(store.recent(10, 100).unwrap().len(), 3);
     }
 
     #[test]
@@ -369,14 +385,48 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(captured.is_new);
-        assert_eq!(store.recent(10).unwrap().len(), 2);
+        assert_eq!(store.recent(10, 100).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn recent_reads_only_the_start_of_long_texts_but_keeps_their_size() {
+        let mut store = Store::open_in_memory().unwrap();
+        let long = "é".repeat(5_000);
+        store.capture_text(&long, None, Timestamp(1)).unwrap();
+        let item = &store.recent(10, 100).unwrap()[0];
+        assert_eq!(item.text, "é".repeat(100));
+        assert_eq!(item.byte_size, 10_000);
+        assert!(item.is_excerpt());
+        // La déduplication compare toujours le texte complet.
+        let again = store
+            .capture_text(&long, None, Timestamp(2))
+            .unwrap()
+            .unwrap();
+        assert!(!again.is_new);
+    }
+
+    #[test]
+    fn a_recopy_moves_to_the_top_even_if_the_clock_went_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .capture_text("ancien", None, Timestamp(1_000))
+            .unwrap();
+        store
+            .capture_text("récent", None, Timestamp(5_000))
+            .unwrap();
+        store
+            .capture_text("ancien", None, Timestamp(3_000))
+            .unwrap();
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items[0].text, "ancien");
+        assert_eq!(items[0].last_copied_at, Timestamp(5_001));
     }
 
     #[test]
     fn empty_text_is_not_captured() {
         let mut store = Store::open_in_memory().unwrap();
         assert_eq!(store.capture_text("", None, Timestamp(1)).unwrap(), None);
-        assert!(store.recent(10).unwrap().is_empty());
+        assert!(store.recent(10, 100).unwrap().is_empty());
     }
 
     #[test]
@@ -388,7 +438,7 @@ mod tests {
                 .unwrap();
         }
         let texts: Vec<_> = store
-            .recent(3)
+            .recent(3, 100)
             .unwrap()
             .into_iter()
             .map(|item| item.text)

@@ -44,6 +44,7 @@ const PANEL_HISTORY_LIMIT: usize = 1_000;
 struct History {
     store: Option<Store>,
     icons: AppIcons,
+    watcher: ClipboardWatcher,
 }
 
 impl History {
@@ -65,7 +66,18 @@ impl History {
             .into_iter()
             .map(|(bundle_id, icon)| (bundle_id, tiff_image(icon)))
             .collect();
-        History { store, icons }
+        History {
+            store,
+            icons,
+            watcher: ClipboardWatcher::new(),
+        }
+    }
+
+    /// Capture le texte copié depuis la dernière lecture, s'il y en a un.
+    fn poll(&mut self) {
+        if let Some(copied) = self.watcher.poll() {
+            self.capture(copied);
+        }
     }
 
     /// Enregistre une copie, et l'icône de son App source si elle manque encore.
@@ -101,11 +113,14 @@ impl History {
         }
     }
 
-    fn panel_content(&self) -> PanelContent {
+    /// Ce que le Panneau montre. Lit d'abord le presse-papiers : un texte copié juste
+    /// avant ⌘⇧V doit déjà y être, avec la bonne App source.
+    fn panel_content(&mut self) -> PanelContent {
+        self.poll();
         let items = self
             .store
             .as_ref()
-            .map(|store| store.recent(PANEL_HISTORY_LIMIT))
+            .map(|store| store.recent(PANEL_HISTORY_LIMIT, panel::PREVIEW_CHARS))
             .transpose()
             .unwrap_or_else(|error| {
                 eprintln!("pasty : lecture de l'Historique impossible : {error:#}");
@@ -113,6 +128,7 @@ impl History {
             })
             .unwrap_or_default();
         PanelContent {
+            available: self.store.is_some(),
             items,
             icons: self.icons.clone(),
             today: Timestamp::now().local_date(),
@@ -171,12 +187,9 @@ fn main() {
 
 /// Capture chaque nouveau texte copié, tant que l'app tourne.
 async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
-    let mut watcher = ClipboardWatcher::new();
     loop {
         cx.background_executor().timer(CLIPBOARD_POLL).await;
-        if let Some(copied) = watcher.poll() {
-            history.borrow_mut().capture(copied);
-        }
+        history.borrow_mut().poll();
     }
 }
 
@@ -203,7 +216,7 @@ async fn run_event_loop(
                 }
                 // À retenir avant d'activer pasty, qui deviendrait sinon l'app au premier plan.
                 let previous_app = PreviousApp::capture();
-                let content = history.borrow().panel_content();
+                let content = history.borrow_mut().panel_content();
                 let catalog = catalog.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {

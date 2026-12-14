@@ -4,6 +4,8 @@ use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::{NSImage, NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSSize, NSString};
 
+use crate::focus::is_other_app;
+
 /// Type uniforme du texte brut dans le presse-papiers (`NSPasteboardTypeString`).
 const PLAIN_TEXT_TYPE: &str = "public.utf8-plain-text";
 
@@ -45,9 +47,14 @@ pub struct FrontApp {
 }
 
 impl FrontApp {
-    /// L'application actuellement au premier plan, si macOS en signale une.
+    /// L'application actuellement au premier plan, si macOS en signale une et si ce
+    /// n'est pas pasty lui-même (une copie faite pendant que le Panneau est ouvert
+    /// n'a pas d'App source connue).
     pub fn frontmost() -> Option<FrontApp> {
         let running = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        if !is_other_app(Some(running.processIdentifier()), std::process::id() as i32) {
+            return None;
+        }
         let bundle_id = running.bundleIdentifier().map(|id| id.to_string());
         let name = running
             .localizedName()

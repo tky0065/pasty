@@ -5,6 +5,8 @@
 "panel.empty" = "Nothing copied yet"
 "panel.empty_hint" = "Copy some text in any app: it will show up here, ready to find again."
 "panel.blank" = "Spaces only"
+"panel.unavailable" = "History unavailable"
+"panel.unavailable_hint" = "pasty could not open its storage, so nothing you copy is kept for now. Quitting and reopening pasty may help."
 "panel.unknown_app" = "Unknown app"
 
 "preview.app" = "Copied from"

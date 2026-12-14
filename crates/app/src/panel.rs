@@ -38,7 +38,7 @@ const ICON_SIZE: f32 = 16.;
 const LABEL_WIDTH: f32 = 112.;
 
 /// Au-delà, l'aperçu tronque le contenu : l'afficher en entier figerait le Panneau.
-const PREVIEW_CHARS: usize = 20_000;
+pub const PREVIEW_CHARS: usize = 20_000;
 /// Longueur maximale du résumé d'une ligne de la liste.
 const ROW_CHARS: usize = 200;
 
@@ -47,7 +47,9 @@ pub type AppIcons = HashMap<String, Arc<Image>>;
 
 /// Ce que le Panneau affiche à son ouverture.
 pub struct PanelContent {
-    /// Du plus récent au plus ancien.
+    /// Faux si l'Historique n'a pas pu être ouvert : rien n'est conservé.
+    pub available: bool,
+    /// Du plus récent au plus ancien ; textes limités à [`PREVIEW_CHARS`] caractères.
     pub items: Vec<Item>,
     pub icons: AppIcons,
     pub today: NaiveDate,
@@ -179,21 +181,27 @@ impl Panel {
         let theme = Theme::for_appearance(window.appearance());
         match self.rows.rows[row] {
             // Chaque jour s'ouvre sur un filet, comme une nouvelle date dans un cahier.
+            // Les lignes d'une liste GPUI ignorent les marges : l'espace au-dessus du filet
+            // vient donc du rembourrage d'un conteneur.
             Row::Day(bucket) => div()
-                .when(row > 0, |header| {
-                    header.mt(px(8.)).border_t_1().border_color(theme.rule)
-                })
-                .px(px(16.))
-                .pt(px(16.))
-                .pb(px(4.))
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.ink_muted)
-                .child(format::day_header(
-                    bucket,
-                    self.content.today,
-                    &self.catalog,
-                ))
+                .when(row > 0, |gap| gap.pt(px(8.)))
+                .child(
+                    div()
+                        .when(row > 0, |header| {
+                            header.border_t_1().border_color(theme.rule)
+                        })
+                        .px(px(16.))
+                        .pt(px(16.))
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.ink_muted)
+                        .child(format::day_header(
+                            bucket,
+                            self.content.today,
+                            &self.catalog,
+                        )),
+                )
                 .into_any_element(),
             Row::Item(index) => {
                 let item = &self.content.items[index];
@@ -313,7 +321,8 @@ impl Panel {
             .bg(theme.preview)
             .child(
                 div()
-                    .id("preview-content")
+                    // Un identifiant par Élément : changer de sélection remonte en haut.
+                    .id(("preview-content", item.id.0 as usize))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -321,7 +330,7 @@ impl Panel {
                     .py(px(20.))
                     .text_size(px(13.))
                     .line_height(px(20.))
-                    .child(preview_text(&item.text)),
+                    .child(preview_text(item)),
             )
             .child(
                 div()
@@ -354,7 +363,7 @@ impl Panel {
                     .child(fact(
                         "preview.size",
                         div()
-                            .child(format::size(item.byte_size(), catalog))
+                            .child(format::size(item.byte_size, catalog))
                             .into_any_element(),
                     ))
                     .child(fact(
@@ -365,6 +374,11 @@ impl Panel {
     }
 
     fn render_empty(&self, theme: &Theme) -> impl IntoElement {
+        let (title, hint) = if self.content.available {
+            ("panel.empty", "panel.empty_hint")
+        } else {
+            ("panel.unavailable", "panel.unavailable_hint")
+        };
         div()
             .flex_1()
             .flex()
@@ -377,7 +391,7 @@ impl Panel {
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.catalog.t("panel.empty").to_owned()),
+                    .child(self.catalog.t(title).to_owned()),
             )
             .child(
                 div()
@@ -385,7 +399,7 @@ impl Panel {
                     .text_center()
                     .text_size(px(12.))
                     .text_color(theme.ink_muted)
-                    .child(self.catalog.t("panel.empty_hint").to_owned()),
+                    .child(self.catalog.t(hint).to_owned()),
             )
     }
 
@@ -489,19 +503,14 @@ impl Render for Panel {
     }
 }
 
-/// Résumé d'un Élément sur une ligne : espaces et retours à la ligne réduits à un espace.
+/// Résumé d'un Élément sur une ligne : espaces et retours à la ligne réduits à un espace,
+/// au plus [`ROW_CHARS`] caractères, même pour un texte sans espaces.
 fn summary(text: &str) -> String {
-    let mut summary = String::new();
-    for word in text.split_whitespace() {
-        if summary.chars().count() >= ROW_CHARS {
-            break;
-        }
-        if !summary.is_empty() {
-            summary.push(' ');
-        }
-        summary.push_str(word);
-    }
-    summary
+    text.split_whitespace()
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1)
+        .take(ROW_CHARS)
+        .collect()
 }
 
 /// Position et hauteur du repère de défilement, pour une vue de `viewport` points sur un
@@ -535,11 +544,12 @@ fn row_label(text: &str, catalog: &Catalog) -> String {
     }
 }
 
-/// Contenu montré dans l'aperçu, tronqué au-delà de [`PREVIEW_CHARS`] caractères.
-fn preview_text(text: &str) -> String {
-    match text.char_indices().nth(PREVIEW_CHARS) {
-        Some((cut, _)) => format!("{}…", &text[..cut]),
-        None => text.to_owned(),
+/// Contenu montré dans l'aperçu, marqué « … » quand ce n'est que son début.
+fn preview_text(item: &Item) -> String {
+    if item.is_excerpt() {
+        format!("{}…", item.text)
+    } else {
+        item.text.clone()
     }
 }
 
@@ -555,7 +565,9 @@ mod tests {
         assert_eq!(summary("  Bonjour\n\tà   tous  "), "Bonjour à tous");
         assert_eq!(summary(" \n "), "");
         let long = "mot ".repeat(500);
-        assert!(summary(&long).chars().count() < ROW_CHARS + 10);
+        assert_eq!(summary(&long).chars().count(), ROW_CHARS);
+        let token = "x".repeat(1_000_000);
+        assert_eq!(summary(&token).chars().count(), ROW_CHARS);
     }
 
     #[test]
@@ -585,11 +597,18 @@ mod tests {
     }
 
     #[test]
-    fn previews_of_huge_texts_are_cut_on_a_character_boundary() {
-        assert_eq!(preview_text("court"), "court");
-        let huge = "é".repeat(PREVIEW_CHARS + 5);
-        let shown = preview_text(&huge);
-        assert_eq!(shown.chars().count(), PREVIEW_CHARS + 1);
-        assert!(shown.ends_with('…'));
+    fn excerpts_are_marked_in_the_preview() {
+        let mut item = Item {
+            id: pasty_core::ItemId(1),
+            text: "début".into(),
+            byte_size: 6,
+            app: None,
+            first_copied_at: pasty_core::Timestamp(0),
+            last_copied_at: pasty_core::Timestamp(0),
+            uses: 1,
+        };
+        assert_eq!(preview_text(&item), "début");
+        item.byte_size = 60_000;
+        assert_eq!(preview_text(&item), "début…");
     }
 }

@@ -53,7 +53,11 @@ pub struct ItemId(pub i64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
+    /// Le texte copié, ou seulement son début quand l'Historique est lu pour
+    /// l'affichage (voir [`Item::is_excerpt`]).
     pub text: String,
+    /// Taille du contenu complet, en octets (UTF-8).
+    pub byte_size: u64,
     pub app: Option<AppSource>,
     /// Première copie de ce contenu.
     pub first_copied_at: Timestamp,
@@ -64,9 +68,9 @@ pub struct Item {
 }
 
 impl Item {
-    /// Taille du contenu, en octets (UTF-8).
-    pub fn byte_size(&self) -> u64 {
-        self.text.len() as u64
+    /// Vrai si `text` n'est que le début du contenu.
+    pub fn is_excerpt(&self) -> bool {
+        (self.text.len() as u64) < self.byte_size
     }
 
     /// L'Élément après une nouvelle copie d'un contenu identique : il remonte (dernière
@@ -107,6 +111,7 @@ mod tests {
         Item {
             id: ItemId(1),
             text: "bonjour".into(),
+            byte_size: 7,
             app: Some(AppSource {
                 bundle_id: Some("com.apple.Safari".into()),
                 name: "Safari".into(),
@@ -159,10 +164,11 @@ mod tests {
     }
 
     #[test]
-    fn byte_size_counts_utf8_bytes() {
+    fn an_item_shorter_than_its_size_is_an_excerpt() {
         let mut it = item(1);
-        it.text = "été".into();
-        assert_eq!(it.byte_size(), 5);
+        assert!(!it.is_excerpt());
+        it.byte_size = 1_000;
+        assert!(it.is_excerpt());
     }
 
     #[test]
