@@ -31,6 +31,11 @@ impl ChangeTracker {
         self.last = current;
         changed
     }
+
+    /// Prend `current` comme déjà vu : un changement fait par pasty lui-même.
+    pub fn sync(&mut self, current: isize) {
+        self.last = current;
+    }
 }
 
 /// Un texte qui vient d'être copié, avec l'app au premier plan à ce moment-là.
@@ -118,6 +123,18 @@ impl ClipboardWatcher {
             app: FrontApp::frontmost(),
         })
     }
+
+    /// Remplace le contenu du presse-papiers par `text`, sans que ce changement soit
+    /// ensuite signalé comme une copie. Renvoie `false` si macOS l'a refusé.
+    pub fn write_text(&mut self, text: &str) -> bool {
+        self.pasteboard.clearContents();
+        let written = self.pasteboard.setString_forType(
+            &NSString::from_str(text),
+            &NSString::from_str(PLAIN_TEXT_TYPE),
+        );
+        self.tracker.sync(self.pasteboard.changeCount());
+        written
+    }
 }
 
 impl Default for ClipboardWatcher {
@@ -137,6 +154,14 @@ mod tests {
         assert!(tracker.changed(6));
         assert!(!tracker.changed(6));
         assert!(tracker.changed(9));
+    }
+
+    #[test]
+    fn a_change_made_by_pasty_is_not_reported() {
+        let mut tracker = ChangeTracker::new(5);
+        tracker.sync(6);
+        assert!(!tracker.changed(6));
+        assert!(tracker.changed(7));
     }
 
     #[test]

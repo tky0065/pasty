@@ -16,6 +16,27 @@
 
 "help.navigate" = "Parcourir"
 "help.close" = "Fermer"
+"help.paste" = "Coller"
+"help.copy" = "Copier"
+
+"notice.before" = "Copié. Appuyez sur"
+"notice.after" = "pour coller."
+"notice.enable" = "Activer le collage automatique"
+
+"welcome.window_title" = "Bienvenue dans pasty"
+"welcome.title" = "pasty garde ce que vous copiez"
+"welcome.intro" = "Tout ce que vous copiez reste sur ce Mac, prêt à être retrouvé."
+"welcome.open" = "Ouvrir l'Historique"
+"welcome.paste" = "Coller l'élément choisi"
+"welcome.permission_title" = "Coller à votre place"
+"welcome.permission_body" = "Pour coller dans l'app où vous étiez, pasty doit pouvoir appuyer sur ⌘V pour vous. macOS demande votre accord dans Réglages Système, rubrique Accessibilité."
+"welcome.permission_missing" = "Pas encore autorisé"
+"welcome.permission_granted" = "Autorisé : pasty colle à votre place."
+"welcome.permission_hint" = "Activez pasty dans la liste, puis revenez ici. Sans cela, ⏎ copie seulement l'élément et vous collez avec ⌘V."
+"welcome.open_settings" = "Ouvrir les Réglages Système"
+"welcome.login" = "Ouvrir pasty à l'ouverture de session"
+"welcome.login_hint" = "Vous pourrez le changer plus tard dans les Réglages de pasty."
+"welcome.start" = "Commencer"
 
 "day.today" = "Aujourd'hui"
 "day.yesterday" = "Hier"

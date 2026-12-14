@@ -20,6 +20,14 @@ impl PreviousApp {
         self.0
             .activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows)
     }
+
+    /// Vrai quand cette application est revenue au premier plan : une frappe simulée
+    /// lui parviendra.
+    pub fn is_frontmost(&self) -> bool {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|front| front.processIdentifier() == self.0.processIdentifier())
+    }
 }
 
 /// Vrai si l'application au premier plan (`frontmost`) existe et n'est pas pasty (`own`).

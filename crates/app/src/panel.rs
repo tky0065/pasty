@@ -2,26 +2,38 @@
 //!
 //! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné.
 //! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
+//! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Image, KeyBinding, ListAlignment,
-    ListState, SharedString, Subscription, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, div, img, list, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
+    ListAlignment, ListState, SharedString, Subscription, Window, WindowBounds, WindowHandle,
+    WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
 };
-use pasty_core::Item;
-use pasty_platform::PreviousApp;
+use pasty_core::{Item, ItemId};
+use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
 
 use crate::{
     format,
     history::{Row, Rows, Selection},
     i18n::Catalog,
+    notice,
     theme::Theme,
 };
 
-actions!(panel, [Dismiss, SelectNext, SelectPrevious]);
+actions!(panel, [Dismiss, SelectNext, SelectPrevious, Paste]);
+
+/// Remet l'Élément donné dans le presse-papiers (texte complet) et compte l'Utilisation.
+/// Renvoie `false` si c'est impossible (Élément supprimé, presse-papiers refusé).
+pub type Copier = Rc<dyn Fn(ItemId) -> bool>;
+
+/// Attente maximale du retour de l'app précédente au premier plan avant ⌘V.
+const FRONTMOST_POLL: Duration = Duration::from_millis(10);
+const FRONTMOST_POLLS: u32 = 100;
+/// Délai laissé à l'app revenue au premier plan pour rendre le focus à son champ.
+const PASTE_SETTLE: Duration = Duration::from_millis(30);
 
 /// Taille du Panneau en points.
 const PANEL_SIZE: (f32, f32) = (720., 460.);
@@ -60,6 +72,9 @@ pub struct Panel {
     focus: FocusHandle,
     catalog: Rc<Catalog>,
     previous_app: Option<PreviousApp>,
+    copier: Copier,
+    /// Permission Accessibilité à l'ouverture : ⏎ colle, ou copie seulement.
+    paste_allowed: bool,
     content: PanelContent,
     rows: Rows,
     selection: Selection,
@@ -74,6 +89,7 @@ impl Panel {
             KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
             KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
             KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
+            KeyBinding::new("enter", Paste, Some(KEY_CONTEXT)),
         ]);
     }
 
@@ -89,11 +105,13 @@ impl Panel {
         }
     }
 
-    /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus.
+    /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus et
+    /// où coller ; `copier` remet un Élément dans le presse-papiers.
     pub fn new(
         content: PanelContent,
         catalog: Rc<Catalog>,
         previous_app: Option<PreviousApp>,
+        copier: Copier,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Panel {
@@ -118,6 +136,8 @@ impl Panel {
             focus,
             catalog,
             previous_app,
+            copier,
+            paste_allowed: accessibility_granted(),
             selection: Selection::new(content.items.len()),
             content,
             rows,
@@ -129,10 +149,44 @@ impl Panel {
     /// Ferme le Panneau et rend le focus à l'app qui était au premier plan avant lui ;
     /// sans cela, la frappe suivante de l'utilisateur n'irait nulle part.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
+        let closing = window.window_handle().window_id();
         window.remove_window();
         let restored = self.previous_app.take().is_some_and(|app| app.restore());
         if !restored {
-            cx.hide();
+            hide_unless_other_windows(closing, cx);
+        }
+    }
+
+    /// Colle l'Élément d'indice `index` de la liste affichée : point d'entrée unique du
+    /// collage (⏎, et plus tard ⌘1…⌘9).
+    ///
+    /// L'Élément est remis dans le presse-papiers, le Panneau se ferme et l'app
+    /// précédente revient au premier plan. Avec la permission Accessibilité, pasty y
+    /// simule ⌘V ; sans elle, une mention invite à appuyer sur ⌘V. Sans app précédente,
+    /// l'Élément est seulement copié.
+    pub fn paste(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.content.items.get(index) else {
+            return;
+        };
+        if !(self.copier)(item.id) {
+            return;
+        }
+        let closing = window.window_handle().window_id();
+        window.remove_window();
+        let restored = self.previous_app.take().filter(PreviousApp::restore);
+        match (
+            after_copy(restored.is_some(), accessibility_granted()),
+            restored,
+        ) {
+            (AfterCopy::Paste, Some(app)) => paste_when_frontmost(app, self.catalog.clone(), cx),
+            (AfterCopy::Notice, _) => notice::show(self.catalog.clone(), cx),
+            _ => hide_unless_other_windows(closing, cx),
+        }
+    }
+
+    fn paste_selected(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selection.index() {
+            self.paste(index, window, cx);
         }
     }
 
@@ -404,20 +458,12 @@ impl Panel {
     }
 
     fn render_help(&self, theme: &Theme) -> impl IntoElement {
-        let key = |label: &'static str| {
-            div()
-                .px(px(4.))
-                .rounded(px(4.))
-                .bg(theme.key)
-                .text_color(theme.ink)
-                .child(label)
-        };
         let hint = |keys: &'static str, label: &str| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(key(keys))
+                .child(keycap(keys, theme))
                 .child(self.catalog.t(label).to_owned())
         };
         div()
@@ -433,7 +479,8 @@ impl Panel {
             .text_size(px(11.))
             .text_color(theme.ink_muted)
             .when(!self.content.items.is_empty(), |bar| {
-                bar.child(hint("↑ ↓", "help.navigate"))
+                bar.child(hint("⏎", paste_label(self.paste_allowed)))
+                    .child(hint("↑ ↓", "help.navigate"))
             })
             .child(hint("esc", "help.close"))
     }
@@ -478,6 +525,7 @@ impl Render for Panel {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::paste_selected))
             .size_full()
             .flex()
             .flex_col()
@@ -501,6 +549,74 @@ impl Render for Panel {
             .child(body)
             .child(self.render_help(&theme))
     }
+}
+
+/// Simule ⌘V dès que l'app précédente est revenue au premier plan ; sinon, la frappe
+/// irait à une autre app. Abandonne au bout d'une seconde.
+fn paste_when_frontmost(app: PreviousApp, catalog: Rc<Catalog>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        for _ in 0..FRONTMOST_POLLS {
+            if app.is_frontmost() {
+                cx.background_executor().timer(PASTE_SETTLE).await;
+                if !post_paste_keystroke() {
+                    eprintln!("pasty : frappe ⌘V impossible à simuler");
+                }
+                return;
+            }
+            cx.background_executor().timer(FRONTMOST_POLL).await;
+        }
+        // Pas de frappe à l'aveugle : l'Élément est copié, l'utilisateur colle lui-même.
+        eprintln!("pasty : l'app précédente n'est pas revenue au premier plan, collage annulé");
+        cx.update(|cx| notice::show(catalog, cx));
+    })
+    .detach();
+}
+
+/// Ce que ⏎ fait une fois l'Élément copié.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterCopy {
+    /// Simuler ⌘V dans l'app précédente, revenue au premier plan.
+    Paste,
+    /// Sans la permission Accessibilité : inviter à appuyer sur ⌘V.
+    Notice,
+    /// Aucune app où revenir : l'Élément reste simplement copié.
+    CopyOnly,
+}
+
+/// `restored` : l'app précédente existe et revient au premier plan.
+fn after_copy(restored: bool, granted: bool) -> AfterCopy {
+    match (restored, granted) {
+        (false, _) => AfterCopy::CopyOnly,
+        (true, true) => AfterCopy::Paste,
+        (true, false) => AfterCopy::Notice,
+    }
+}
+
+/// Rend la main quand aucune app n'est à réactiver : masque pasty, sauf si une autre de
+/// ses fenêtres (l'Accueil, une mention) est ouverte et doit rester visible.
+fn hide_unless_other_windows(closing: WindowId, cx: &mut App) {
+    if !cx
+        .windows()
+        .iter()
+        .any(|window| window.window_id() != closing)
+    {
+        cx.hide();
+    }
+}
+
+/// Libellé de ⏎ dans la barre d'aide : sans la permission, ⏎ copie seulement.
+fn paste_label(allowed: bool) -> &'static str {
+    if allowed { "help.paste" } else { "help.copy" }
+}
+
+/// Touche dessinée comme un keycap : barre d'aide, mention, Accueil.
+pub fn keycap(label: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .px(px(4.))
+        .rounded(px(4.))
+        .bg(theme.key)
+        .text_color(theme.ink)
+        .child(label.into())
 }
 
 /// Résumé d'un Élément sur une ligne : espaces et retours à la ligne réduits à un espace,
@@ -587,6 +703,21 @@ mod tests {
         assert_eq!(monogram("mail").as_deref(), Some("M"));
         assert_eq!(monogram("  1Password").as_deref(), Some("1"));
         assert_eq!(monogram("…"), None);
+    }
+
+    #[test]
+    fn enter_pastes_only_into_a_restored_app_with_the_permission() {
+        assert_eq!(after_copy(true, true), AfterCopy::Paste);
+        assert_eq!(after_copy(true, false), AfterCopy::Notice);
+        assert_eq!(after_copy(false, true), AfterCopy::CopyOnly);
+        assert_eq!(after_copy(false, false), AfterCopy::CopyOnly);
+    }
+
+    #[test]
+    fn enter_only_copies_without_the_accessibility_permission() {
+        let catalog = Catalog::load(pasty_core::Language::Fr);
+        assert_eq!(catalog.t(paste_label(true)), "Coller");
+        assert_eq!(catalog.t(paste_label(false)), "Copier");
     }
 
     #[test]

@@ -146,6 +146,36 @@ impl Store {
         Ok(items)
     }
 
+    /// Prépare le collage de l'Élément `id` : renvoie son texte complet, le remonte en
+    /// tête et augmente ses Utilisations. L'App source reste celle de la dernière copie.
+    /// Renvoie `None` si l'Élément n'existe plus.
+    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<String>> {
+        let tx = self.conn.transaction()?;
+        let item = tx
+            .query_row(
+                &format!("SELECT {ITEM_COLUMNS} FROM items WHERE id = ?1"),
+                [id.0],
+                read_item,
+            )
+            .optional()?;
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        // Comme une copie, un collage passe devant tout, même si l'horloge a reculé.
+        let newest: i64 = tx.query_row("SELECT MAX(last_copied_at) FROM items", [], |row| {
+            row.get(0)
+        })?;
+        let now = Timestamp(now.0.max(newest + 1));
+        let text = item.text.clone();
+        let item = item.recopied(None, now);
+        tx.execute(
+            "UPDATE items SET last_copied_at = ?1, uses = ?2 WHERE id = ?3",
+            params![item.last_copied_at.0, item.uses, item.id.0],
+        )?;
+        tx.commit()?;
+        Ok(Some(text))
+    }
+
     /// Vrai si l'icône de l'app `bundle_id` est déjà enregistrée.
     pub fn has_app_icon(&self, bundle_id: &str) -> Result<bool> {
         let found = self
@@ -678,6 +708,36 @@ mod tests {
             .map(|item| item.text)
             .collect();
         assert_eq!(texts, ["t4", "t3", "t2"]);
+    }
+
+    #[test]
+    fn pasting_returns_the_full_text_moves_it_up_and_counts_a_use() {
+        let mut store = Store::open_in_memory().unwrap();
+        let long = "é".repeat(30_000);
+        let pasted = store
+            .capture_text(&long, Some(&safari()), Timestamp(1_000))
+            .unwrap()
+            .unwrap()
+            .id;
+        store
+            .capture_text("récent", Some(&notes()), Timestamp(2_000))
+            .unwrap();
+        // Horloge qui recule : le collage passe quand même en tête.
+        let text = store.use_for_paste(pasted, Timestamp(500)).unwrap();
+        assert_eq!(text.as_deref(), Some(long.as_str()));
+        let items = store.recent(10, 10).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, pasted);
+        assert_eq!(items[0].uses, 2);
+        assert_eq!(items[0].app, Some(safari()));
+        assert_eq!(items[0].first_copied_at, Timestamp(1_000));
+        assert!(items[0].last_copied_at > items[1].last_copied_at);
+    }
+
+    #[test]
+    fn pasting_a_missing_item_returns_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.use_for_paste(ItemId(42), Timestamp(1)).unwrap(), None);
     }
 
     #[test]
