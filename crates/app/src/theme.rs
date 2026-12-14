@@ -111,6 +111,10 @@ mod tests {
                 assert!(contrast(theme.ink_muted, surface) >= 4.5, "{theme:?}");
             }
             assert!(contrast(theme.marker_ink, theme.marker) >= 7.0);
+            // Survol du bouton secondaire de l'Accueil.
+            assert!(contrast(theme.ink, theme.thumb) >= 4.5);
+            // Bouton principal de l'Accueil : papier d'aperçu sur aplat d'encre.
+            assert!(contrast(theme.preview, theme.ink) >= 7.0);
             // Le surligneur se voit d'un coup d'œil sur la liste.
             assert!(contrast(theme.marker, theme.list) >= 1.15);
             // Fonds froids : le bleu domine le rouge dans les neutres.

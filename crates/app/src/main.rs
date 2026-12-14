@@ -1,14 +1,17 @@
 //! pasty : gestionnaire de presse-papiers macOS.
 //!
 //! Point d'entrée : installe l'icône de barre des menus et le raccourci global, capture
-//! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande.
+//! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande. Au premier
+//! lancement, affiche l'Accueil.
 
 mod data_dir;
 mod format;
 mod history;
 mod i18n;
+mod notice;
 mod panel;
 mod theme;
+mod welcome;
 
 use std::{
     cell::RefCell,
@@ -19,7 +22,7 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
-use pasty_core::{AppSource, Timestamp, resolve_language};
+use pasty_core::{AppSource, ItemId, Timestamp, resolve_language};
 use pasty_platform::{
     ClipboardWatcher, Copied, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp,
     Shortcut,
@@ -28,7 +31,8 @@ use pasty_store::Store;
 
 use crate::{
     i18n::Catalog,
-    panel::{AppIcons, Panel, PanelContent, PanelWindow},
+    panel::{AppIcons, Copier, Panel, PanelContent, PanelWindow},
+    welcome::Welcome,
 };
 
 /// Intervalle entre deux lectures du presse-papiers : macOS ne signale pas les copies.
@@ -113,6 +117,30 @@ impl History {
         }
     }
 
+    /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet,
+    /// et compte l'Utilisation. Ce changement du presse-papiers n'est pas recapturé.
+    fn copy_for_paste(&mut self, id: ItemId) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        let text = match store.use_for_paste(id, Timestamp::now()) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                eprintln!("pasty : Élément introuvable, rien à coller");
+                return false;
+            }
+            Err(error) => {
+                eprintln!("pasty : Élément illisible, rien à coller : {error:#}");
+                return false;
+            }
+        };
+        let written = self.watcher.write_text(&text);
+        if !written {
+            eprintln!("pasty : presse-papiers refusé, rien à coller");
+        }
+        written
+    }
+
     /// Ce que le Panneau montre. Lit d'abord le presse-papiers : un texte copié juste
     /// avant ⌘⇧V doit déjà y être, avec la bonne App source.
     fn panel_content(&mut self) -> PanelContent {
@@ -144,6 +172,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         cx.set_activation_policy(ActivationPolicy::Accessory);
         Panel::bind_keys(cx);
+        Welcome::bind_keys(cx);
 
         let catalog = Rc::new(Catalog::load(resolve_language(
             sys_locale::get_locale().as_deref(),
@@ -169,6 +198,12 @@ fn main() {
                 None
             }
         };
+
+        if let Some(marker) = data_dir::welcomed_marker()
+            && data_dir::needs_welcome(&marker)
+        {
+            Welcome::open(catalog.clone(), marker, cx);
+        }
 
         let history = Rc::new(RefCell::new(History::open()));
         cx.spawn({
@@ -201,6 +236,10 @@ async fn run_event_loop(
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
+    let copier: Copier = {
+        let history = history.clone();
+        Rc::new(move |id| history.borrow_mut().copy_for_paste(id))
+    };
     while let Some(event) = events.next().await {
         match event {
             PlatformEvent::Quit => cx.update(|cx| cx.quit()),
@@ -218,11 +257,12 @@ async fn run_event_loop(
                 let previous_app = PreviousApp::capture();
                 let content = history.borrow_mut().panel_content();
                 let catalog = catalog.clone();
+                let copier = copier.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| Panel::new(content, catalog, previous_app, window, cx))
+                        cx.new(|cx| Panel::new(content, catalog, previous_app, copier, window, cx))
                     })
                 });
                 match opening.await {

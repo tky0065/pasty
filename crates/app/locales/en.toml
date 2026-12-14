@@ -16,6 +16,27 @@
 
 "help.navigate" = "Move"
 "help.close" = "Close"
+"help.paste" = "Paste"
+"help.copy" = "Copy"
+
+"notice.before" = "Copied. Press"
+"notice.after" = "to paste."
+"notice.enable" = "Turn on automatic paste"
+
+"welcome.window_title" = "Welcome to pasty"
+"welcome.title" = "pasty keeps what you copy"
+"welcome.intro" = "Everything you copy stays on this Mac, ready to find again."
+"welcome.open" = "Open your history"
+"welcome.paste" = "Paste the chosen item"
+"welcome.permission_title" = "Paste for you"
+"welcome.permission_body" = "To paste into the app you were using, pasty needs to press ⌘V for you. macOS asks for your permission in System Settings, under Accessibility."
+"welcome.permission_missing" = "Not allowed yet"
+"welcome.permission_granted" = "Allowed: pasty pastes for you."
+"welcome.permission_hint" = "Turn pasty on in the list, then come back here. Without it, ⏎ only copies the item and you paste with ⌘V."
+"welcome.open_settings" = "Open System Settings"
+"welcome.login" = "Open pasty when you log in"
+"welcome.login_hint" = "You can change this later in pasty's Settings."
+"welcome.start" = "Get Started"
 
 "day.today" = "Today"
 "day.yesterday" = "Yesterday"
