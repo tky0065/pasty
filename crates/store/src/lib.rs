@@ -315,6 +315,7 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         let mut binaries = Vec::new();
+        let mut deleted = 0;
         {
             let mut select =
                 tx.prepare_cached("SELECT id FROM item_binaries WHERE item_id = ?1")?;
@@ -326,7 +327,7 @@ impl Store {
                     binaries.push(binary?);
                 }
                 delete_binaries.execute([id.0])?;
-                delete_item.execute([id.0])?;
+                deleted += delete_item.execute([id.0])?;
             }
         }
         tx.commit()?;
@@ -342,7 +343,7 @@ impl Store {
                 }
             }
         }
-        Ok(ids.len())
+        Ok(deleted)
     }
 
     fn preference(&self, key: &str) -> Result<Option<String>> {
@@ -421,8 +422,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(
             "ALTER TABLE items ADD COLUMN pinned_at INTEGER;
              ALTER TABLE items ADD COLUMN collection_id INTEGER;
+             -- AUTOINCREMENT : un identifiant, donc un nom de fichier, n'est jamais
+             -- réutilisé après une suppression.
              CREATE TABLE item_binaries (
-                 id INTEGER PRIMARY KEY,
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                  item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
                  byte_size INTEGER NOT NULL
              );
@@ -949,5 +952,32 @@ mod tests {
         let mut memory = Store::open_in_memory().unwrap();
         let id = capture(&mut memory, "x", 0);
         assert!(memory.attach_binary(id, &[0]).is_err());
+    }
+
+    #[test]
+    fn a_deleted_binary_file_name_is_never_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let first = capture(&mut store, "a", 1);
+        let gone = store.attach_binary(first, &[0; 4]).unwrap();
+        assert_eq!(store.clear_history().unwrap(), 1);
+        let second = capture(&mut store, "b", 0);
+        let fresh = store.attach_binary(second, &[1; 4]).unwrap();
+        assert_ne!(fresh, gone);
+    }
+
+    #[test]
+    fn unlimited_retention_still_applies_the_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .set_retention_policy(RetentionPolicy {
+                period: RetentionPeriod::Unlimited,
+                size_cap: 1,
+            })
+            .unwrap();
+        capture(&mut store, "a", 4_000);
+        capture(&mut store, "b", 3_000);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["b"]);
     }
 }

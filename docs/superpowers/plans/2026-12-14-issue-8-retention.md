@@ -54,3 +54,16 @@
 
 - [x] `History::apply_retention`, appelé à l'ouverture et par une boucle horaire.
 - [x] Contrôles complets verts.
+
+## Revue et livraison
+
+- Implémentation : Claude Opus 5.5 (seul auteur). Revue finale : agent neuf sur Fable, verdict « approve with fixes », aucun constat critique.
+- Corrigé (important) : `item_binaries.id` en `AUTOINCREMENT`, pour qu'un nom de fichier binaire ne soit jamais réutilisé après une suppression (test `a_deleted_binary_file_name_is_never_reused`). Corrigé (mineur) : `delete_items` compte les lignes réellement supprimées ; test store « illimitée + plafond ».
+- Mineurs reportés :
+  - une horloge système avancée par erreur au lancement supprime l'Historique non exempté (pas de garde-fou) ;
+  - fichiers orphelins de `binaries/` (crash entre validation et suppression) jamais balayés, et non comptés dans le plafond ;
+  - lecture complète de `items` sur le thread principal à chaque passage (index couvrant ou thread de fond si l'Historique texte devient très gros) ;
+  - migration en transaction différée (antérieur à cette issue) : `TransactionBehavior::Immediate` éviterait un échec si deux instances migrent en même temps ;
+  - `collection_id` sans clé étrangère : #10 devra remettre NULL à la suppression d'une Collection ;
+  - un `size_cap` de 0 supprime tout le non-exempté : #13 doit valider la saisie ;
+  - Rétention de 24 h des Éléments sensibles (#14) : `RetentionCandidate` devra porter un âge maximal propre.
