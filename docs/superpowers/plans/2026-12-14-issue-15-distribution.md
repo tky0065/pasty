@@ -26,6 +26,13 @@
 - **Provisoire :** pas de marque ni de lettrage ; le logo définitif est l'issue #16. Le caractère provisoire est écrit dans le README et en tête du générateur.
 - **Anti-objectifs :** pas d'emoji ni de glyphe Unicode, pas de texte dans l'icône, pas de halo coloré sans décalage.
 
+## Suivi de livraison
+
+- Revue finale : modèle `fable` (implémenteur : Claude Opus 5.5), verdict APPROVE WITH MINOR, aucun constat critique ni important.
+- Corrigés après revue : contrôle de `rustup`, refus d'une version non `N.N.N` (`CFBundleVersion`), vérification de la signature de la copie mise dans le DMG, README (origine du DMG, bouton « Terminé » sur macOS 15, `xcode-select --install`, autorisations à redonner après une mise à jour signée ad hoc).
+- Reportés (mineurs) : chemins de build `/Users/...` visibles dans le binaire (`--remap-path-prefix`, rebuild complet) ; `build.target-dir` de la config cargo non lu (limite documentée dans le script) ; dérive entre `make-icon.swift` et le `.icns` versionné non détectée ; signature stable (Developer ID / notarisation) hors périmètre.
+- Non vérifiable ici : lancement de la tranche arm64 sur un Mac Apple Silicon (machine Intel) ; parcours Gatekeeper d'un DMG téléchargé (quarantaine) sur macOS 14/15.
+
 ## Global Constraints
 
 - macOS 13 minimum, binaire universel `x86_64` + `arm64`.
@@ -54,9 +61,9 @@
 - `scripts/make-icon.sh` : régénère `packaging/AppIcon.icns` depuis `packaging/icon/make-icon.swift`.
 - `make-icon.swift` : `make-icon <taille-px> <sortie.png>`.
 
-- [ ] **Step 1 : tests qui échouent** (`crates/app/tests/packaging.rs`) : `info_plist_is_valid` (`plutil -lint`), `info_plist_declares_a_menu_bar_app_for_macos_13` (`LSUIElement` true, `LSMinimumSystemVersion` "13.0", `CFBundleIdentifier` "io.github.tky0065.pasty", `CFBundlePackageType` "APPL", `CFBundleIconFile` "AppIcon"), `bundle_executable_matches_cargo_bin` (`CFBundleExecutable` == `[[bin]] name` de `crates/app/Cargo.toml`), `info_plist_version_is_a_placeholder` (`@VERSION@`), `app_icon_is_a_valid_icns_with_retina_sizes` (magie `icns`, taille déclarée = taille du fichier, types `ic10` et `ic07` présents), `bundle_script_is_executable_and_parses` (bit x, `bash -n`).
-- [ ] **Step 2 :** `cargo test -p pasty-app --test packaging` → FAIL (fichiers absents).
-- [ ] **Step 3 :** écrire `Info.plist`, le générateur d'icône + `make-icon.sh`, produire `AppIcon.icns`, écrire `bundle.sh`.
-- [ ] **Step 4 :** `cargo test -p pasty-app --test packaging` → PASS.
-- [ ] **Step 5 :** `scripts/bundle.sh` → `.app` et `.dmg` ; `lipo -info` → `x86_64 arm64` ; lancer le `.app` (tranche x86_64) depuis le DMG monté : processus vivant, item de barre des menus, aucune fenêtre dans le Dock ; capture du DMG monté et de l'icône dans le Finder.
-- [ ] **Step 6 :** README ; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` ; commit.
+- [x] **Step 1 : tests qui échouent** (`crates/app/tests/packaging.rs`) : `info_plist_is_valid` (`plutil -lint`), `info_plist_declares_a_menu_bar_app_for_macos_13` (`LSUIElement` true, `LSMinimumSystemVersion` "13.0", `CFBundleIdentifier` "io.github.tky0065.pasty", `CFBundlePackageType` "APPL", `CFBundleIconFile` "AppIcon"), `bundle_executable_matches_cargo_bin` (`CFBundleExecutable` == `[[bin]] name` de `crates/app/Cargo.toml`), `info_plist_version_is_a_placeholder` (`@VERSION@`), `app_icon_is_a_valid_icns_with_retina_sizes` (magie `icns`, taille déclarée = taille du fichier, types `ic10`, `ic07` et `ic11` présents), `bundle_script_is_executable_and_parses` (bit x, `bash -n`).
+- [x] **Step 2 :** `cargo test -p pasty-app --test packaging` → FAIL (fichiers absents).
+- [x] **Step 3 :** écrire `Info.plist`, le générateur d'icône + `make-icon.sh`, produire `AppIcon.icns`, écrire `bundle.sh`.
+- [x] **Step 4 :** `cargo test -p pasty-app --test packaging` → PASS.
+- [x] **Step 5 :** `scripts/bundle.sh` → `.app` et `.dmg` ; `lipo -info` → `x86_64 arm64` ; lancer le `.app` (tranche x86_64) depuis le DMG monté : processus vivant, item de barre des menus, aucune fenêtre dans le Dock ; capture du DMG monté et de l'icône dans le Finder.
+- [x] **Step 6 :** README ; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` ; commit.

@@ -5,8 +5,9 @@
 # Usage : scripts/bundle.sh
 # Sorties : $CARGO_TARGET_DIR/dist/pasty.app et pasty.dmg (par défaut target/dist/).
 #
-# Requiert les Command Line Tools d'Xcode (lipo, plutil, codesign, hdiutil) et les deux
-# cibles Rust : rustup target add x86_64-apple-darwin aarch64-apple-darwin
+# Requiert les Command Line Tools d'Xcode (lipo, plutil, codesign, hdiutil), rustup et
+# les deux cibles Rust : rustup target add x86_64-apple-darwin aarch64-apple-darwin
+# Le dossier de build est lu dans CARGO_TARGET_DIR uniquement (pas dans la config cargo).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,7 +35,11 @@ version="$(awk '
     inside && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }
 ' Cargo.toml)"
 [[ -n "$version" ]] || fail "version introuvable dans [workspace.package] de Cargo.toml"
+# CFBundleVersion n'accepte que des nombres séparés par des points.
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    fail "version « $version » invalide pour un bundle macOS (attendu : N.N.N)"
 
+command -v rustup >/dev/null || fail "rustup est requis (https://rustup.rs)"
 installed="$(rustup target list --installed)"
 for target in "${targets[@]}"; do
     grep -qx "$target" <<<"$installed" ||
@@ -73,6 +78,7 @@ staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
 cp -R "$app" "$staging/"
 ln -s /Applications "$staging/Applications"
+codesign --verify --strict "$staging/$name.app"
 hdiutil create -quiet -volname "$name" -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$dmg"
 hdiutil verify -quiet "$dmg"
 
