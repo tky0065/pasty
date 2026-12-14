@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 pasty-core = { path = "crates/core" }
 pasty-platform = { path = "crates/platform" }
+pasty-store = { path = "crates/store" }
 anyhow = "1"
 futures = "0.3"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
@@ -18,7 +19,9 @@ gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"]
 tray-icon = "0.28"
 global-hotkey = "0.11"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSGeometry"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sys-locale = "0.3"
 toml = "0.9"

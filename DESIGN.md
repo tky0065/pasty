@@ -1,0 +1,232 @@
+---
+name: pasty
+description: Un cahier ligné sur le Mac, où la ligne que vous allez coller est passée au surligneur.
+colors:
+  paper-shell-light: "#eceff3"
+  paper-list-light: "#f4f6f9"
+  paper-preview-light: "#fcfdfe"
+  rule-light: "#d5dae2"
+  ink-light: "#1b1e23"
+  ink-muted-light: "#5b6270"
+  hover-light: "#e6e9ef"
+  key-light: "#dfe3ea"
+  thumb-light: "#c3c9d2"
+  marker-light: "#f7e36a"
+  graphite-shell-dark: "#1a1c20"
+  graphite-list-dark: "#1f2125"
+  graphite-preview-dark: "#15171a"
+  rule-dark: "#30343b"
+  ink-dark: "#eceef2"
+  ink-muted-dark: "#a1a7b2"
+  hover-dark: "#2a2d33"
+  key-dark: "#2e3238"
+  thumb-dark: "#454a53"
+  marker-dark: "#d9c24f"
+  marker-ink: "#1b1e23"
+typography:
+  body:
+    fontFamily: ".SystemUIFont"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: "20px"
+  title:
+    fontFamily: ".SystemUIFont"
+    fontSize: "13px"
+    fontWeight: 600
+  facts:
+    fontFamily: ".SystemUIFont"
+    fontSize: "12px"
+    fontWeight: 400
+  label:
+    fontFamily: ".SystemUIFont"
+    fontSize: "11px"
+    fontWeight: 600
+  help:
+    fontFamily: ".SystemUIFont"
+    fontSize: "11px"
+    fontWeight: 400
+  monogram:
+    fontFamily: ".SystemUIFont"
+    fontSize: "10px"
+    fontWeight: 600
+rounded:
+  xs: "2px"
+  sm: "4px"
+  md: "6px"
+spacing:
+  xs: "4px"
+  sm: "8px"
+  md: "12px"
+  lg: "16px"
+  xl: "20px"
+  xxl: "24px"
+components:
+  row:
+    backgroundColor: "{colors.paper-list-light}"
+    textColor: "{colors.ink-light}"
+    typography: "{typography.body}"
+    rounded: "{rounded.md}"
+    height: "32px"
+    padding: "0 8px"
+  row-hover:
+    backgroundColor: "{colors.hover-light}"
+  row-selected:
+    backgroundColor: "{colors.marker-light}"
+    textColor: "{colors.marker-ink}"
+  day-header:
+    textColor: "{colors.ink-muted-light}"
+    typography: "{typography.label}"
+    padding: "16px 16px 4px"
+  keycap:
+    backgroundColor: "{colors.key-light}"
+    textColor: "{colors.ink-light}"
+    typography: "{typography.help}"
+    rounded: "{rounded.sm}"
+    padding: "0 4px"
+  monogram-chip:
+    backgroundColor: "{colors.key-light}"
+    textColor: "{colors.ink-muted-light}"
+    typography: "{typography.monogram}"
+    rounded: "{rounded.sm}"
+    size: "16px"
+  scroll-thumb:
+    backgroundColor: "{colors.thumb-light}"
+    rounded: "{rounded.xs}"
+    width: "4px"
+  help-bar:
+    backgroundColor: "{colors.paper-shell-light}"
+    textColor: "{colors.ink-muted-light}"
+    typography: "{typography.help}"
+    height: "28px"
+    padding: "0 16px"
+---
+
+# Design System: pasty
+
+## Overview
+
+**Creative North Star: "Le surligneur sur le cahier ligné"**
+
+Le Panneau est une page de cahier : fond papier froid (graphite bleuté en sombre), filets d'un point entre les zones, police système uniquement. La ligne que ⏎ va coller est passée au surligneur. Rien d'autre dans l'interface n'a de couleur franche.
+
+Mode Operate : on ouvre le Panneau en plein travail, on choisit, on le referme. La densité est celle d'une liste macOS (lignes de 32 pt, texte de 13 pt) et les conventions suivent les Human Interface Guidelines. Le système refuse la liste grise, la sélection bleue système et les cartes. Il ne dépend d'aucun effet : tout passe par le papier, le filet et le surligneur.
+
+**Key Characteristics:**
+- Une seule couleur franche, le surligneur, réservée à l'Élément sélectionné.
+- Trois couches de papier : cadre, liste (un peu plus profonde), aperçu (la plus claire, le contenu prime).
+- Filets de 1 px entre toutes les régions, aucune ombre.
+- Grille de 4 pt ; une seule famille de police (celle du système).
+- Clair et sombre suivent l'apparence du système.
+
+## Colors
+
+Neutres froids (le bleu domine toujours le rouge) et un unique surligneur chaud. Les valeurs sont dans l'en-tête ; elles viennent de `crates/app/src/theme.rs`, qui est la source normative.
+
+### Primary
+- **Surligneur jaune** (`marker-light`) : fond de l'Élément sélectionné, et rien d'autre. En sombre, **Marqueur ocre** (`marker-dark`), à peine adouci. Le texte posé dessus est toujours `marker-ink`, y compris en sombre, pour garder un contraste d'au moins 7:1.
+
+### Neutral
+- **Papier du cadre** (`paper-shell-*`) : bande du haut, barre d'aide, fond de la fenêtre.
+- **Papier de la liste** (`paper-list-*`) : colonne gauche, un cran plus profond que l'aperçu.
+- **Papier de l'aperçu** (`paper-preview-*`) : zone de lecture et états vides, la plus claire en clair et la plus sombre en sombre.
+- **Filet** (`rule-*`) : tous les séparateurs de 1 px.
+- **Encre** (`ink-*`) et **Encre atténuée** (`ink-muted-*`) : texte principal ; en-têtes de jour, libellés des faits, aide, indices. L'encre atténuée passe 4,5:1 sur toutes les surfaces.
+- **Survol** (`hover-*`) : fond d'une ligne survolée non sélectionnée.
+- **Touche** (`key-*`) : fond des keycaps et de la pastille d'initiale. **Repère** (`thumb-*`) : curseur de défilement.
+
+### Named Rules
+**The One Marker Rule.** Le surligneur ne marque que ce sur quoi ⏎ agit. Ni filtre actif, ni bouton, ni focus de champ, ni badge ne l'utilisent. Les icônes d'App sont la seule autre couleur à l'écran.
+**The Cold Paper Rule.** Tout neutre garde b >= r. Pas de gris chaud ni de noir pur.
+
+## Typography
+
+**Police unique :** police système (`.SystemUIFont`), aucune autre famille. Pas de police d'affichage.
+
+**Character:** neutre et native ; la hiérarchie vient de deux tailles dominantes (13 et 11/12) et de la graisse semi-grasse, jamais de la taille seule.
+
+### Hierarchy
+- **Body** (400, 13/20) : texte des lignes (taille 13, ligne unique tronquée) et contenu de l'aperçu (interligne 20).
+- **Title** (600, 13) : titre de la bande du haut, titre des états vides.
+- **Facts** (400, 12) : paires libellé/valeur sous l'aperçu et texte d'indice des états vides ; libellés en encre atténuée.
+- **Label** (600, 11) : en-têtes de jour, en encre atténuée, sans capitales.
+- **Help** (400, 11) : barre d'aide, encre atténuée ; le texte de la touche passe en encre pleine.
+- **Monogram** (600, 10) : initiale dans la pastille de 16 pt, seule exception sous 11.
+
+### Named Rules
+**The Two Sizes Rule.** Dans la liste, deux tailles seulement : 13 pour les lignes, 11 semi-grasse pour les en-têtes de jour. Le rang se lit à l'encre et à la graisse.
+
+## Layout
+
+Fenêtre de 720 x 460, sur une grille de 4 pt. De haut en bas : bande du haut de 44 pt (réservée à la recherche et aux Filtres), corps, barre d'aide de 28 pt. Le corps se divise en liste de 300 pt (filet de 1 px à droite) et aperçu flexible.
+
+- **Liste :** lignes de 32 pt, marge latérale de 8 pt autour de chaque ligne, rembourrage interne de 8 pt, icône de 16 pt, écart de 8 pt entre icône et texte, 8 pt de marge en bas.
+- **En-tête de jour :** 16 pt de rembourrage à gauche et en haut, 4 pt en bas. À partir du deuxième groupe, 8 pt d'espace puis un filet de 1 px ouvre le jour.
+- **Aperçu :** contenu en marges de 24 x 20 pt ; en bas, sous un filet de 1 px, les faits en marges de 24 x 12 pt, lignes de 24 pt minimum, libellé sur 112 pt.
+- **Rythme :** 4, 8, 12, 16, 20, 24. Un nouvel espacement s'ajoute sur ce pas.
+
+## Elevation & Depth
+
+Plat, sans aucune ombre. La profondeur vient de la couche de papier (cadre, liste, aperçu) et du filet de 1 px. Le survol est un changement de fond, la sélection un aplat de surligneur. Il n'y a pas d'animation d'état.
+
+### Named Rules
+**The Flat Page Rule.** Une surface se sépare d'une autre par un filet ou un cran de papier, jamais par une ombre ni un flou.
+
+## Shapes
+
+Angles doux et peu nombreux : lignes à 6 px, pastille d'icône et keycaps à 4 px, curseur de défilement à 2 px (rond sur 4 pt de large). Le surligneur est une bande arrondie de 6 px, inscrite dans la colonne avec 8 pt de marge ; il ne touche jamais le bord. Les séparateurs sont des filets droits de 1 px.
+
+## Components
+
+### Ligne d'Élément
+Icône d'App, résumé sur une ligne tronquée (13 pt), 32 pt de haut.
+- **Repos :** fond `paper-list`, encre pleine.
+- **Survol :** fond `hover`.
+- **Sélectionnée :** fond `marker`, texte `marker-ink`, sans survol.
+- **Contenu :** espaces et retours à la ligne réduits à un espace ; un Élément fait seulement d'espaces affiche « Espaces seulement » (`panel.blank`).
+
+### En-tête de jour
+Date de marge de cahier : « Aujourd'hui », « Hier », puis « jeudi 3 mars » (année ajoutée si différente). 11 pt semi-gras, encre atténuée. Chaque groupe après le premier s'ouvre sur un filet de 1 px.
+
+### Icône d'App et pastille d'initiale
+Icône de l'App source à 16 pt. Absente : pastille de 16 pt, fond `key`, initiale de l'app en 10 pt semi-gras atténué ; si l'app est inconnue, pastille vide. Le même composant sert dans la ligne « Copié depuis » de l'aperçu.
+
+### Aperçu et faits
+Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection. Les faits sont des paires libellé (encre atténuée, 112 pt) / valeur (encre pleine, 12 pt) : Copié depuis, Dernière copie, Taille, Utilisations. Les valeurs numériques sont des chiffres tabulaires dans l'intention du contrat ; le build ne les force pas (voir plus bas).
+
+### Barre d'aide
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `↑ ↓ Parcourir` (absent si l'historique est vide), `esc Fermer`. 16 pt entre les indices.
+
+### Curseur de défilement
+4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
+
+### États vides
+Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras, indice 12 pt atténué de 320 pt maximum, 4 pt entre les deux.
+- **Vide :** « Rien de copié pour l'instant » et un indice qui dit quoi faire.
+- **Indisponible :** « Historique indisponible », indice qui dit que rien n'est conservé et que relancer pasty peut aider. Même mise en page que l'état vide, sans couleur d'alerte.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** réserver `marker` à l'Élément sélectionné et à rien d'autre.
+- **Do** passer chaque nouvelle surface par la même échelle de papier : cadre pour les bandes, liste pour les colonnes de choix, aperçu pour la lecture.
+- **Do** séparer par un filet de 1 px (`rule`) et caler tout sur 4 pt.
+- **Do** utiliser la police système, 13 pt en corps, 11 pt semi-gras pour les marges et en-têtes.
+- **Do** écrire en français concis, sans jargon, avec les termes du glossaire (Élément, Panneau, Filtre, App source). Les textes passent par `crates/app/locales/*.toml` (fr/en).
+- **Do** vérifier tout nouveau texte à 4,5:1 minimum sur chaque couche de papier ; le test de `theme.rs` s'en charge pour les couleurs existantes.
+
+### Don't:
+- **Don't** utiliser une sélection bleue système, une liste grise ou des cartes.
+- **Don't** ajouter d'ombre, de flou ni de dégradé.
+- **Don't** colorer un état (erreur, avertissement, filtre actif) avec le surligneur ; un nouvel état se distingue par le fond `hover`/`key`, la graisse ou le texte.
+- **Don't** introduire une deuxième police, une taille hors de l'échelle, ni de chiffres décoratifs.
+
+### Surfaces à venir
+- **Champ de recherche (bande du haut, 44 pt) :** fond `key` ou `paper-list`, rayon 6, 13 pt, marges de 16 pt ; le focus se lit par un filet `ink-muted` d'un point, jamais par le surligneur. Remplace le titre « Historique », qui n'est qu'un repère de place.
+- **Pastilles de Filtre :** même rayon et même fond que les keycaps étendus à 4 pt de hauteur ; actif = encre pleine sur `key` en semi-gras, jamais de surligneur.
+- **Menu d'actions :** liste sur `paper-list`, lignes de 32 pt identiques à celles du Panneau ; seule la ligne qui sera exécutée prend le surligneur. Raccourcis à droite, en keycaps.
+- **Réglages :** mêmes couches de papier, libellés 13 pt, aide en 12 pt atténué, séparateurs en filets, pas de cartes.
+
+### Écarts connus (non canonisés)
+- Le titre « Historique » de la bande du haut occupe provisoirement la place du champ de recherche.
+- Les faits n'activent pas de chiffres tabulaires malgré le contrat ; à corriger dans le build, non à inscrire comme règle.
+- Aucun état de focus clavier visible (la sélection par ↑/↓ le remplace) ni de transitions ; à décider à l'arrivée des champs.

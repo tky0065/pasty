@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 pasty-core.workspace = true
 pasty-platform.workspace = true
+pasty-store.workspace = true
+chrono.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 gpui.workspace = true
