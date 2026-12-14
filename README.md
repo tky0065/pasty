@@ -16,6 +16,31 @@ cargo run -p pasty-app
 
 pasty apparaît dans la barre des menus, sans icône dans le Dock. ⌘⇧V ouvre ou ferme le Panneau.
 
+## Installer
+
+pasty n'est pas encore publié : construisez d'abord `pasty.dmg` (voir « Construire l'app et le DMG » ci-dessous).
+
+1. Ouvrez `pasty.dmg`, puis glissez **pasty** sur le raccourci **Applications**.
+2. pasty n'est pas signé par Apple : au premier lancement, macOS refuse de l'ouvrir par un double-clic. Dans le dossier Applications, faites **clic droit (ou Contrôle-clic) sur pasty → Ouvrir**, puis confirmez avec **Ouvrir**. Les lancements suivants se font normalement.
+3. Si macOS ne propose pas « Ouvrir » (macOS 15 et plus récents) : essayez d'ouvrir pasty une fois et fermez l'alerte avec **Terminé** (pas « Placer dans la corbeille »), puis allez dans **Réglages Système → Confidentialité et sécurité** et cliquez sur **Ouvrir quand même** en face de pasty.
+
+pasty apparaît alors dans la barre des menus (pas dans le Dock).
+
+## Construire l'app et le DMG
+
+```sh
+xcode-select --install                                        # une seule fois, si besoin
+rustup target add x86_64-apple-darwin aarch64-apple-darwin   # une seule fois
+scripts/bundle.sh
+```
+
+Le script compile pasty pour Intel et Apple Silicon, assemble un binaire universel et produit, dans `target/dist/` (ou `$CARGO_TARGET_DIR/dist/`) :
+
+- `pasty.app` : app de barre des menus (`LSUIElement`), macOS 13 minimum, identifiant `io.github.tky0065.pasty`, signée seulement ad hoc (la signature change à chaque build : après une mise à jour, macOS peut redemander les autorisations déjà accordées) ;
+- `pasty.dmg` : image disque non signée contenant l'app et un raccourci vers Applications.
+
+Les métadonnées du bundle sont dans `packaging/Info.plist` (la version vient de `Cargo.toml`). L'icône `packaging/AppIcon.icns` est **provisoire** (logo définitif : issue #16) ; elle est dessinée par `packaging/icon/make-icon.swift` et se régénère avec `scripts/make-icon.sh`.
+
 ## Contrôles
 
 ```sh
