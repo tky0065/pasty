@@ -20,7 +20,7 @@ actions!(welcome, [Start]);
 const KEY_CONTEXT: &str = "Welcome";
 
 /// Taille du contenu de la fenêtre, en points.
-const WELCOME_SIZE: (f32, f32) = (480., 500.);
+const WELCOME_SIZE: (f32, f32) = (480., 476.);
 
 /// Intervalle entre deux lectures de la permission Accessibilité.
 const PERMISSION_POLL: Duration = Duration::from_secs(1);

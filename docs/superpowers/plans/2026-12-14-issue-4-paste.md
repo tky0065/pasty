@@ -50,16 +50,25 @@ Hypothèses : exécution sans interlocuteur (sous-agent en autopilot, aucun outi
 ---
 
 ### Task 1 : store — `use_for_paste`
-- [ ] Test : `use_for_paste` renvoie le texte complet, Utilisations + 1, l'Élément passe en tête, App source inchangée ; identifiant inconnu → `None`.
-- [ ] Implémenter.
+- [x] Test : `use_for_paste` renvoie le texte complet, Utilisations + 1, l'Élément passe en tête, App source inchangée ; identifiant inconnu → `None`.
+- [x] Implémenter.
 
 ### Task 2 : platform — collage, permission, ouverture de session, écriture du presse-papiers
-- [ ] Tests : `accessibility_override` lit `PASTY_ACCESSIBILITY` ; `ChangeTracker::sync` évite la recapture ; URL du panneau Accessibilité.
-- [ ] Implémenter `paste.rs`, `login_item.rs`, `ClipboardWatcher::write_text`, `PreviousApp::{pid, is_frontmost}`.
+- [x] Tests : `accessibility_override` lit `PASTY_ACCESSIBILITY` ; `ChangeTracker::sync` évite la recapture ; URL du panneau Accessibilité.
+- [x] Implémenter `paste.rs`, `login_item.rs`, `ClipboardWatcher::write_text`, `PreviousApp::{pid, is_frontmost}`.
 
 ### Task 3 : app — Panneau, mention, Accueil
-- [ ] Tests : marqueur de premier lancement ; libellé ⏎ selon la permission ; catalogues fr/en.
-- [ ] `Panel::paste`, action `Paste` (⏎), barre d'aide, `notice.rs`, `welcome.rs`, câblage `main.rs`.
+- [x] Tests : marqueur de premier lancement ; libellé ⏎ selon la permission ; catalogues fr/en.
+- [x] `Panel::paste`, action `Paste` (⏎), barre d'aide, `notice.rs`, `welcome.rs`, câblage `main.rs`.
 
 ### Task 4 : vérification
-- [ ] Contrôles cargo, captures Accueil (clair/sombre), scénarios 6 et 7 à la main, ouverture de session enregistrée puis annulée.
+- [x] Contrôles cargo, captures Accueil (clair/sombre), scénarios 6 et 7 à la main, ouverture de session enregistrée puis annulée.
+
+## Vérification manuelle (14 déc. 2026, debug, `PASTY_DATA_DIR` jetable)
+
+- Accueil au premier lancement (dossier vide), absent ensuite (fichier `welcomed`). États « Autorisé » et « Pas encore autorisé » (`PASTY_ACCESSIBILITY=off`) capturés en clair. Case décochée/cochée au clic ; « Ouvrir les Réglages Système » ouvre Confidentialité et sécurité › Accessibilité ; ⏎ ferme l'Accueil.
+- Scénario 6 : TextEdit, ⌘⇧V, ↓, ⏎ → texte collé au curseur, TextEdit reste au premier plan, Élément remonté en tête, Utilisations 1 → 2, aucun doublon.
+- Scénario 7 (`PASTY_ACCESSIBILITY=off`) : ⏎ → document inchangé, presse-papiers = Élément, mention affichée sans voler le focus (TextEdit au premier plan), ⌘V colle ensuite ; Utilisations + 1. Barre d'aide « ⏎ Copier ».
+- Ouverture de session : bundle ad hoc du binaire debug ; Accueil coché → `sfltool dumpbtm` montre `io.github.tky0065.pasty` « enabled » ; relancé, décoché → « disabled » (annulé).
+- Non vérifié : apparence sombre (réglage système non modifié), vraie demande macOS d'Accessibilité pour pasty.app (permission non touchée).
+- Observé une fois : au tout premier essai, l'Accueil s'est refermé seul (marqueur écrit) sans frappe connue ; non reproduit sur cinq lancements suivants.

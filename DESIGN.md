@@ -194,10 +194,16 @@ Icône de l'App source à 16 pt. Absente : pastille de 16 pt, fond `key`, initia
 Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection. Les faits sont des paires libellé (encre atténuée, 112 pt) / valeur (encre pleine, 12 pt) : Copié depuis, Dernière copie, Taille, Utilisations. Les valeurs numériques sont des chiffres tabulaires dans l'intention du contrat ; le build ne les force pas (voir plus bas).
 
 ### Barre d'aide
-28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `↑ ↓ Parcourir` (absent si l'historique est vide), `esc Fermer`. 16 pt entre les indices.
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité) et `↑ ↓ Parcourir` (absents si l'historique est vide), `esc Fermer`. 16 pt entre les indices.
 
 ### Curseur de défilement
 4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
+
+### Mention « Appuyez sur ⌘V »
+Après ⏎ sans permission Accessibilité. Petite fenêtre non activante (elle ne prend pas le focus) de 460 x 44 pt, à la place du Panneau, 6 s : fond du cadre, filet de 1 px, 12 pt. À gauche « Copié. Appuyez sur [⌘V] pour coller. » avec le keycap ; à droite le lien « Activer le collage automatique », souligné, encre atténuée (encre pleine au survol). Aucune couleur d'alerte.
+
+### Accueil
+Fenêtre native titrée de 480 pt, papier d'aperçu, marges de 24 pt, sections séparées par des filets. Titre 13 semi-gras, texte 13/20, aides 12/18 atténuées, keycaps en 12. État de la permission par une pastille de 8 pt dessinée (creuse = à faire, pleine = accordé), jamais de couleur. Bouton secondaire : fond `key`, 28 pt, rayon 6 (survol `thumb`). Case à cocher dessinée de 14 pt (aplat d'encre et coche tracée quand elle est cochée). Bande du bas de 52 pt sur papier du cadre ; bouton principal en aplat d'encre, texte papier d'aperçu, semi-gras, suivi du glyphe ⏎ : ⏎ et Échap le déclenchent. Le surligneur n'y apparaît pas.
 
 ### États vides
 Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras, indice 12 pt atténué de 320 pt maximum, 4 pt entre les deux.

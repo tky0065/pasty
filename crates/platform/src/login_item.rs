@@ -12,6 +12,10 @@ pub fn launch_at_login() -> bool {
 /// Échoue hors d'un bundle `.app` (par exemple avec `cargo run`).
 pub fn set_launch_at_login(enabled: bool) -> Result<()> {
     let service = AppService::new(ServiceType::MainApp);
+    // Rien à retirer : inutile de solliciter macOS (qui échoue d'ailleurs hors bundle).
+    if !enabled && !is_registered(service.status()) {
+        return Ok(());
+    }
     let result = if enabled {
         service.register()
     } else {
@@ -20,8 +24,17 @@ pub fn set_launch_at_login(enabled: bool) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
         Err(error) if already_done(&error) => Ok(()),
-        Err(error) => Err(anyhow!("{error}")),
+        Err(error) => Err(anyhow!("{error} (pasty doit être lancé depuis pasty.app)")),
     }
+}
+
+/// Vrai si pasty figure parmi les apps ouvertes à l'ouverture de session, même en
+/// attente d'approbation.
+fn is_registered(status: ServiceStatus) -> bool {
+    matches!(
+        status,
+        ServiceStatus::Enabled | ServiceStatus::RequiresApproval
+    )
 }
 
 /// Vrai pour une erreur qui signifie que l'état voulu est déjà en place.
@@ -35,6 +48,14 @@ fn already_done(error: &ServiceManagementError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_registered_app_needs_removing() {
+        assert!(is_registered(ServiceStatus::Enabled));
+        assert!(is_registered(ServiceStatus::RequiresApproval));
+        assert!(!is_registered(ServiceStatus::NotRegistered));
+        assert!(!is_registered(ServiceStatus::NotFound));
+    }
 
     #[test]
     fn registering_twice_or_removing_an_absent_item_is_not_an_error() {
