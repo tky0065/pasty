@@ -1,8 +1,10 @@
 //! Intégration macOS de pasty : icône de barre des menus et raccourci global.
 
+pub mod focus;
 pub mod hotkey;
 pub mod menu_bar;
 
+pub use focus::PreviousApp;
 pub use hotkey::{GlobalShortcut, Key, Modifiers, Shortcut};
 pub use menu_bar::{MenuBar, MenuLabels};
 

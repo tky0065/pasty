@@ -9,7 +9,7 @@ mod panel;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, SharedString};
 use pasty_core::resolve_language;
-use pasty_platform::{GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, Shortcut};
+use pasty_platform::{GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp, Shortcut};
 
 use crate::{
     i18n::Catalog,
@@ -69,16 +69,18 @@ async fn run_event_loop(
                 // (Échap, clic extérieur), la mise à jour échoue et on le rouvre.
                 if let Some(window) = panel.take()
                     && window
-                        .update(cx, |_, window, _| window.remove_window())
+                        .update(cx, |panel, window, cx| panel.close(window, cx))
                         .is_ok()
                 {
                     continue;
                 }
                 let label = empty_label.clone();
+                // À retenir avant d'activer pasty, qui deviendrait sinon l'app au premier plan.
+                let previous_app = PreviousApp::capture();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| Panel::new(label, window, cx))
+                        cx.new(|cx| Panel::new(label, previous_app, window, cx))
                     })
                 });
                 match opening.await {

@@ -7,6 +7,8 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, prelude::*, px, size,
 };
 
+use pasty_platform::PreviousApp;
+
 actions!(panel, [Dismiss]);
 
 /// Taille du Panneau en points.
@@ -19,6 +21,7 @@ const KEY_CONTEXT: &str = "Panel";
 pub struct Panel {
     focus: FocusHandle,
     empty_label: SharedString,
+    previous_app: Option<PreviousApp>,
     _activation: Subscription,
 }
 
@@ -40,10 +43,17 @@ impl Panel {
         }
     }
 
-    pub fn new(empty_label: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Panel {
+    /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus.
+    pub fn new(
+        empty_label: SharedString,
+        previous_app: Option<PreviousApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Panel {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // Un clic hors du Panneau (perte d'activation) le ferme.
+        // Un clic hors du Panneau (perte d'activation) le ferme ; l'utilisateur a déjà
+        // choisi où va le focus, on ne le déplace donc pas.
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {
                 window.remove_window();
@@ -52,12 +62,23 @@ impl Panel {
         Panel {
             focus,
             empty_label,
+            previous_app,
             _activation: activation,
         }
     }
 
-    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, _: &mut Context<Self>) {
+    /// Ferme le Panneau et rend le focus à l'app qui était au premier plan avant lui ;
+    /// sans cela, la frappe suivante de l'utilisateur n'irait nulle part.
+    pub fn close(&mut self, window: &mut Window, cx: &mut App) {
         window.remove_window();
+        let restored = self.previous_app.take().is_some_and(|app| app.restore());
+        if !restored {
+            cx.hide();
+        }
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
     }
 }
 
