@@ -149,7 +149,7 @@ mod tests {
         let tiff = app.icon_tiff().expect("icône");
         assert!(tiff.starts_with(b"MM\0*") || tiff.starts_with(b"II*\0"));
         assert!(
-            tiff.len() < 200_000,
+            tiff.len() < 100_000,
             "icône trop lourde : {} octets",
             tiff.len()
         );

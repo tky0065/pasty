@@ -23,7 +23,8 @@
 - Déduplication sur égalité exacte du texte (empreinte FNV-1a 64 bits indexée + comparaison du texte). Un texte vide n'est pas capturé.
 - Une recopie met à jour l'App source avec celle de la dernière copie.
 - Liste : `gpui::list` (hauteurs variables pour les en-têtes de jour) plutôt que gpui-component, qui entrera avec le champ de recherche (#5). Le Panneau charge les 1 000 Éléments les plus récents.
-- Le Panneau n'est pas rafraîchi en direct pendant qu'il est ouvert (il lit l'Historique à l'ouverture).
+- Le Panneau n'est pas rafraîchi en direct pendant qu'il est ouvert ; il relit le presse-papiers puis l'Historique à l'ouverture, en ne chargeant que les 20 000 premiers caractères de chaque texte (colonne `byte_size` pour la taille).
+- pasty lui-même n'est jamais App source ; une recopie prend toujours une date postérieure au plus récent Élément (horloge qui recule).
 - Schéma : migration de la version 1 à 2 (tables `items` et `apps`).
 
 ## Review Focus

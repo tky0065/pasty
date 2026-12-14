@@ -1,0 +1,302 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T16:38:11+00:00",
+  "title": "Design System: pasty",
+  "extensions": {
+    "colorMeta": {
+      "paper-shell-light": {
+        "role": "neutral",
+        "displayName": "Papier du cadre",
+        "canonical": "#eceff3",
+        "tonalRamp": [
+          "#21262b",
+          "#344153",
+          "#4b5d76",
+          "#617a9a",
+          "#8498b1",
+          "#a8b6c8",
+          "#ccd4df",
+          "#f1f2f4"
+        ]
+      },
+      "paper-list-light": {
+        "role": "neutral",
+        "displayName": "Papier de la liste",
+        "canonical": "#f4f6f9",
+        "tonalRamp": [
+          "#20252d",
+          "#303f57",
+          "#445b7d",
+          "#5976a3",
+          "#7d95b8",
+          "#a3b4cd",
+          "#c9d3e1",
+          "#f0f2f4"
+        ]
+      },
+      "paper-preview-light": {
+        "role": "neutral",
+        "displayName": "Papier de l'aperçu",
+        "canonical": "#fcfdfe",
+        "tonalRamp": [
+          "#1b2632",
+          "#224365",
+          "#306191",
+          "#3f7ebd",
+          "#699bcd",
+          "#94b8db",
+          "#c0d5ea",
+          "#eef2f6"
+        ]
+      },
+      "rule-light": {
+        "role": "neutral",
+        "displayName": "Filet",
+        "canonical": "#d5dae2",
+        "tonalRamp": [
+          "#22252a",
+          "#374150",
+          "#4f5c72",
+          "#677895",
+          "#8897ad",
+          "#abb5c5",
+          "#cdd3dd",
+          "#f1f2f4"
+        ]
+      },
+      "ink-light": {
+        "role": "neutral",
+        "displayName": "Encre",
+        "canonical": "#1b1e23",
+        "tonalRamp": [
+          "#232629",
+          "#3b414c",
+          "#545d6d",
+          "#6d7a8e",
+          "#8e98a8",
+          "#afb6c1",
+          "#d0d4db",
+          "#f1f2f3"
+        ]
+      },
+      "ink-muted-light": {
+        "role": "neutral",
+        "displayName": "Encre atténuée",
+        "canonical": "#5b6270",
+        "tonalRamp": [
+          "#242529",
+          "#3c414a",
+          "#575d6b",
+          "#71798b",
+          "#9097a5",
+          "#b1b6bf",
+          "#d1d4d9",
+          "#f1f2f3"
+        ]
+      },
+      "marker-light": {
+        "role": "primary",
+        "displayName": "Surligneur jaune",
+        "canonical": "#f7e36a",
+        "tonalRamp": [
+          "#3b3512",
+          "#806f07",
+          "#b79f0a",
+          "#efcf0d",
+          "#f5db41",
+          "#f8e678",
+          "#fbf0af",
+          "#f9f7eb"
+        ]
+      },
+      "graphite-shell-dark": {
+        "role": "neutral",
+        "displayName": "Graphite du cadre",
+        "canonical": "#1a1c20",
+        "tonalRamp": [
+          "#242529",
+          "#3c414a",
+          "#575d6b",
+          "#71798b",
+          "#9097a5",
+          "#b1b6bf",
+          "#d1d4d9",
+          "#f1f2f3"
+        ]
+      },
+      "graphite-list-dark": {
+        "role": "neutral",
+        "displayName": "Graphite de la liste",
+        "canonical": "#1f2125",
+        "tonalRamp": [
+          "#242628",
+          "#3d4149",
+          "#585e69",
+          "#737a89",
+          "#9298a4",
+          "#b2b6be",
+          "#d1d4d9",
+          "#f2f2f3"
+        ]
+      },
+      "graphite-preview-dark": {
+        "role": "neutral",
+        "displayName": "Graphite de l'aperçu",
+        "canonical": "#15171a",
+        "tonalRamp": [
+          "#242629",
+          "#3c424b",
+          "#565e6b",
+          "#707b8b",
+          "#9099a5",
+          "#b0b6c0",
+          "#d1d4da",
+          "#f1f2f3"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Encre (sombre)",
+        "canonical": "#eceef2",
+        "tonalRamp": [
+          "#22252b",
+          "#373f50",
+          "#4e5b73",
+          "#667695",
+          "#8895ae",
+          "#abb4c5",
+          "#cdd2dd",
+          "#f1f2f4"
+        ]
+      },
+      "marker-dark": {
+        "role": "primary",
+        "displayName": "Marqueur ocre",
+        "canonical": "#d9c24f",
+        "tonalRamp": [
+          "#353017",
+          "#6f6018",
+          "#9f8a22",
+          "#cfb42d",
+          "#dbc65a",
+          "#e6d78a",
+          "#f0e7ba",
+          "#f7f6ed"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Corps",
+        "purpose": "Lignes de la liste et contenu de l'aperçu (13/20)."
+      },
+      "label": {
+        "displayName": "Étiquette",
+        "purpose": "En-têtes de jour, 11 pt semi-gras, encre atténuée."
+      },
+      "facts": {
+        "displayName": "Faits",
+        "purpose": "Paires libellé/valeur et indices, 12 pt."
+      }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Ligne d'Élément",
+      "kind": "custom",
+      "refersTo": "row",
+      "description": "Ligne de 32 pt : icône, résumé tronqué ; survol en fond froid.",
+      "html": "<div class=\"ds-list\"><div class=\"ds-row\"><span class=\"ds-chip\">M</span><span class=\"ds-txt\">Réunion jeudi 14h, salle bleue</span></div><div class=\"ds-row\"><span class=\"ds-chip\">S</span><span class=\"ds-txt\">https://exemple.fr/facture</span></div></div>",
+      "css": ".ds-list{background:#f4f6f9;padding:8px;width:284px;font-family:-apple-system,system-ui,sans-serif;}.ds-row{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px;color:#1b1e23;font-size:13px}.ds-row:hover{background:#e6e9ef}.ds-txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-chip{flex:none;width:16px;height:16px;border-radius:4px;background:#dfe3ea;color:#5b6270;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center}"
+    },
+    {
+      "name": "Ligne sélectionnée",
+      "kind": "custom",
+      "refersTo": "row-selected",
+      "description": "Le surligneur : seule couleur franche, réservée à l'Élément sélectionné.",
+      "html": "<div class=\"ds-list2\"><div class=\"ds-sel\"><span class=\"ds-chip2\">M</span><span>Réunion jeudi 14h, salle bleue</span></div></div>",
+      "css": ".ds-list2{background:#f4f6f9;padding:8px;width:284px;font-family:-apple-system,system-ui,sans-serif;}.ds-sel{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px;background:#f7e36a;color:#1b1e23;font-size:13px}.ds-chip2{width:16px;height:16px;border-radius:4px;background:#dfe3ea;color:#5b6270;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center}"
+    },
+    {
+      "name": "En-tête de jour",
+      "kind": "custom",
+      "refersTo": "day-header",
+      "description": "Date de marge de cahier ; un filet de 1 px ouvre chaque jour après le premier.",
+      "html": "<div class=\"ds-day\"><div class=\"ds-dh\">Aujourd'hui</div><div class=\"ds-dh2\">Hier</div></div>",
+      "css": ".ds-day{background:#f4f6f9;width:300px;font-family:-apple-system,system-ui,sans-serif;}.ds-dh{padding:16px 16px 4px;font-size:11px;font-weight:600;color:#5b6270}.ds-dh2{margin-top:8px;border-top:1px solid #d5dae2;padding:16px 16px 4px;font-size:11px;font-weight:600;color:#5b6270}"
+    },
+    {
+      "name": "Faits de l'aperçu",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Paires libellé/valeur de 12 pt sous un filet, sur le papier le plus clair.",
+      "html": "<div class=\"ds-facts\"><div class=\"ds-f\"><span class=\"ds-l\">Taille</span><span>1,2 Ko</span></div><div class=\"ds-f\"><span class=\"ds-l\">Utilisations</span><span>3</span></div></div>",
+      "css": ".ds-facts{background:#fcfdfe;border-top:1px solid #d5dae2;padding:12px 24px;width:372px;color:#1b1e23;font-size:12px;font-family:-apple-system,system-ui,sans-serif;}.ds-f{display:flex;align-items:center;min-height:24px}.ds-l{width:112px;color:#5b6270}"
+    },
+    {
+      "name": "Barre d'aide",
+      "kind": "nav",
+      "refersTo": "help-bar",
+      "description": "28 pt, filet au-dessus, keycaps sur fond Touche.",
+      "html": "<div class=\"ds-help\"><span><kbd class=\"ds-k\">↑ ↓</kbd> Parcourir</span><span><kbd class=\"ds-k\">esc</kbd> Fermer</span></div>",
+      "css": ".ds-help{display:flex;align-items:center;gap:16px;height:28px;padding:0 16px;border-top:1px solid #d5dae2;background:#eceff3;color:#5b6270;font-size:11px;width:688px;font-family:-apple-system,system-ui,sans-serif;}.ds-k{padding:0 4px;border-radius:4px;background:#dfe3ea;color:#1b1e23;font-family:inherit}"
+    },
+    {
+      "name": "État vide",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Titre 13 pt semi-gras et indice 12 pt atténué, centrés sur le papier d'aperçu.",
+      "html": "<div class=\"ds-empty\"><div class=\"ds-et\">Rien de copié pour l'instant</div><div class=\"ds-eh\">Copiez du texte dans n'importe quelle app : il apparaîtra ici, prêt à être retrouvé.</div></div>",
+      "css": ".ds-empty{background:#fcfdfe;color:#1b1e23;padding:48px 24px;display:flex;flex-direction:column;align-items:center;gap:4px;width:420px;font-family:-apple-system,system-ui,sans-serif;}.ds-et{font-size:13px;font-weight:600}.ds-eh{font-size:12px;color:#5b6270;max-width:320px;text-align:center}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Le surligneur sur le cahier ligné",
+    "overview": "Le Panneau est une page de cahier : fond papier froid (graphite bleuté en sombre), filets d'un point entre les zones, police système uniquement. La ligne que ⏎ va coller est passée au surligneur. Rien d'autre dans l'interface n'a de couleur franche. Mode Operate : on ouvre le Panneau en plein travail, on choisit, on le referme.",
+    "keyCharacteristics": [
+      "Une seule couleur franche, le surligneur, réservée à l'Élément sélectionné.",
+      "Trois couches de papier : cadre, liste, aperçu.",
+      "Filets de 1 px entre toutes les régions, aucune ombre.",
+      "Grille de 4 pt ; une seule famille de police (celle du système).",
+      "Clair et sombre suivent l'apparence du système."
+    ],
+    "rules": [
+      {
+        "name": "The One Marker Rule",
+        "body": "Le surligneur ne marque que ce sur quoi ⏎ agit. Ni filtre actif, ni bouton, ni focus de champ, ni badge ne l'utilisent. Les icônes d'App sont la seule autre couleur à l'écran.",
+        "section": "colors"
+      },
+      {
+        "name": "The Cold Paper Rule",
+        "body": "Tout neutre garde b >= r. Pas de gris chaud ni de noir pur.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Sizes Rule",
+        "body": "Dans la liste, deux tailles seulement : 13 pour les lignes, 11 semi-grasse pour les en-têtes de jour. Le rang se lit à l'encre et à la graisse.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Page Rule",
+        "body": "Une surface se sépare d'une autre par un filet ou un cran de papier, jamais par une ombre ni un flou.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do réserver `marker` à l'Élément sélectionné et à rien d'autre.",
+      "Do passer chaque nouvelle surface par la même échelle de papier : cadre pour les bandes, liste pour les colonnes de choix, aperçu pour la lecture.",
+      "Do séparer par un filet de 1 px (`rule`) et caler tout sur 4 pt.",
+      "Do utiliser la police système, 13 pt en corps, 11 pt semi-gras pour les marges et en-têtes.",
+      "Do vérifier tout nouveau texte à 4,5:1 minimum sur chaque couche de papier."
+    ],
+    "donts": [
+      "Don't utiliser une sélection bleue système, une liste grise ou des cartes.",
+      "Don't ajouter d'ombre, de flou ni de dégradé.",
+      "Don't colorer un état (erreur, avertissement, filtre actif) avec le surligneur.",
+      "Don't introduire une deuxième police ou une taille hors de l'échelle."
+    ]
+  }
+}
