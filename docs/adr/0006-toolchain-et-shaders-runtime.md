@@ -1,0 +1,3 @@
+# Toolchain Rust épinglée et shaders Metal compilés à l'exécution
+
+gpui 0.3 exige une toolchain Rust plus récente que 1.99 (API `trim_prefix`). `rust-toolchain.toml` épingle donc Rust 1.100.1, que rustup installe automatiquement, sans toucher à la toolchain par défaut de la machine. Par ailleurs, la compilation des shaders Metal au build demande Xcode complet (`xcrun metal`), absent quand seules les Command Line Tools sont installées. On active donc la feature `runtime_shaders` de `gpui_platform` : les shaders sont compilés au lancement, ce qui coûte quelques millisecondes à froid, au lieu d'exiger Xcode. À réévaluer si l'objectif d'ouverture en moins de 50 ms est menacé : la mesure concerne l'ouverture du Panneau, pas le lancement de l'app.
