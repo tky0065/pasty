@@ -22,12 +22,12 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
-use pasty_core::{AppSource, ItemId, Timestamp, resolve_language};
+use pasty_core::{AppSource, ItemId, Thumbnail, Timestamp, resolve_language, thumbnail};
 use pasty_platform::{
-    ClipboardWatcher, Copied, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp,
-    Shortcut,
+    Clip, ClipboardWatcher, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent,
+    PreviousApp, Shortcut,
 };
-use pasty_store::Store;
+use pasty_store::{NewImage, PasteContent, Store};
 
 use crate::{
     i18n::Catalog,
@@ -89,28 +89,44 @@ impl History {
         }
     }
 
-    /// Capture le texte copié depuis la dernière lecture, s'il y en a un.
+    /// Capture ce qui a été copié depuis la dernière lecture, tout de suite : la
+    /// vignette d'une image est calculée sur ce thread.
     fn poll(&mut self) {
-        if let Some(copied) = self.watcher.poll() {
-            self.capture(copied);
+        if let Some(Copied { clip, app }) = self.watcher.poll() {
+            let thumbnail = image_thumbnail(&clip);
+            self.capture(clip, thumbnail.as_ref(), app);
         }
     }
 
     /// Enregistre une copie, et l'icône de son App source si elle manque encore.
-    fn capture(&mut self, copied: Copied) {
+    fn capture(&mut self, clip: Clip, thumbnail: Option<&Thumbnail>, front: Option<FrontApp>) {
         let Some(store) = self.store.as_mut() else {
             return;
         };
-        let app = copied.app.as_ref().map(|app| AppSource {
+        let app = front.as_ref().map(|app| AppSource {
             bundle_id: app.bundle_id.clone(),
             name: app.name.clone(),
         });
-        if let Err(error) = store.capture_text(&copied.text, app.as_ref(), Timestamp::now()) {
+        let now = Timestamp::now();
+        let captured = match &clip {
+            Clip::Text(text) => store.capture_text(text, app.as_ref(), now),
+            Clip::Files(paths) => store.capture_files(paths, app.as_ref(), now),
+            Clip::Image(image) => store.capture_image(
+                &NewImage {
+                    bytes: &image.bytes,
+                    uti: &image.uti,
+                    thumbnail,
+                    text: &image.text,
+                },
+                app.as_ref(),
+                now,
+            ),
+        };
+        if let Err(error) = captured {
             eprintln!("pasty : Capture impossible : {error:#}");
             return;
         }
-        let Some((front, bundle_id)) = copied
-            .app
+        let Some((front, bundle_id)) = front
             .as_ref()
             .and_then(|app| Some((app, app.bundle_id.clone()?)))
         else {
@@ -129,14 +145,15 @@ impl History {
         }
     }
 
-    /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet,
-    /// et compte l'Utilisation. Ce changement du presse-papiers n'est pas recapturé.
+    /// Remet l'Élément `id` dans le presse-papiers pour le coller (texte complet, image
+    /// ou fichiers) et compte l'Utilisation. Ce changement du presse-papiers n'est pas
+    /// recapturé.
     fn copy_for_paste(&mut self, id: ItemId) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        let text = match store.use_for_paste(id, Timestamp::now()) {
-            Ok(Some(text)) => text,
+        let content = match store.use_for_paste(id, Timestamp::now()) {
+            Ok(Some(content)) => content,
             Ok(None) => {
                 eprintln!("pasty : Élément introuvable, rien à coller");
                 return false;
@@ -146,7 +163,18 @@ impl History {
                 return false;
             }
         };
-        let written = self.watcher.write_text(&text);
+        let written = match content {
+            PasteContent::Text(text) => self.watcher.write_text(&text),
+            PasteContent::Files(paths) => self.watcher.write_files(&paths),
+            PasteContent::Image { path, uti, text } => match std::fs::read(&path) {
+                Ok(bytes) => self.watcher.write_image(&bytes, &uti, &text),
+                Err(error) => {
+                    eprintln!("pasty : image {} illisible : {error}", path.display());
+                    // Sans l'image, son adresse reste utile si elle en a une.
+                    !text.is_empty() && self.watcher.write_text(&text)
+                }
+            },
+        };
         if !written {
             eprintln!("pasty : presse-papiers refusé, rien à coller");
         }
@@ -173,6 +201,14 @@ impl History {
             icons: self.icons.clone(),
             today: Timestamp::now().local_date(),
         }
+    }
+}
+
+/// Vignette d'une image copiée ; rien pour les autres copies.
+fn image_thumbnail(clip: &Clip) -> Option<Thumbnail> {
+    match clip {
+        Clip::Image(image) => thumbnail(&image.bytes),
+        _ => None,
     }
 }
 
@@ -237,11 +273,24 @@ fn main() {
     });
 }
 
-/// Capture chaque nouveau texte copié, tant que l'app tourne.
+/// Capture chaque nouvelle copie, tant que l'app tourne. La vignette d'une image se
+/// calcule hors du thread principal : décoder une grande capture d'écran prendrait plus
+/// d'une image à l'écran.
 async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(CLIPBOARD_POLL).await;
-        history.borrow_mut().poll();
+        let copied = history.borrow_mut().watcher.poll();
+        let Some(Copied { clip, app }) = copied else {
+            continue;
+        };
+        let (clip, thumbnail) = cx
+            .background_executor()
+            .spawn(async move {
+                let thumbnail = image_thumbnail(&clip);
+                (clip, thumbnail)
+            })
+            .await;
+        history.borrow_mut().capture(clip, thumbnail.as_ref(), app);
     }
 }
 

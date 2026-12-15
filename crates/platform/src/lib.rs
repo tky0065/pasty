@@ -1,5 +1,5 @@
 //! Intégration macOS de pasty : icône de barre des menus, raccourci global,
-//! presse-papiers, collage simulé et lancement à l'ouverture de session.
+//! presse-papiers (texte, images, fichiers), collage simulé et lancement à l'ouverture de session.
 
 pub mod clipboard;
 pub mod focus;
@@ -8,7 +8,7 @@ pub mod login_item;
 pub mod menu_bar;
 pub mod paste;
 
-pub use clipboard::{ClipboardWatcher, Copied, FrontApp};
+pub use clipboard::{Clip, ClipboardWatcher, Copied, CopiedImage, FrontApp, file_icon_tiff};
 pub use focus::PreviousApp;
 pub use hotkey::{GlobalShortcut, Key, Modifiers, Shortcut};
 pub use login_item::{launch_at_login, set_launch_at_login};

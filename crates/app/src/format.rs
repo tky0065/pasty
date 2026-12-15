@@ -1,4 +1,7 @@
-//! Mise en forme des dates et des tailles dans la langue de l'interface.
+//! Mise en forme des dates, des tailles, des images et des fichiers dans la langue de
+//! l'interface.
+
+use std::path::Path;
 
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use pasty_core::{DayBucket, SizeUnit, Timestamp, day_bucket, human_size};
@@ -65,6 +68,51 @@ pub fn size(bytes: u64, catalog: &Catalog) -> String {
     fill(catalog.t(key), &[("n", number)])
 }
 
+/// Libellé d'une image : « Image 1280 × 720 », ou « Image » si ses dimensions sont
+/// inconnues.
+pub fn image_label(width: u32, height: u32, catalog: &Catalog) -> String {
+    if width == 0 || height == 0 {
+        return catalog.t("panel.image").to_owned();
+    }
+    fill(
+        catalog.t("panel.image_size"),
+        &[("width", width.to_string()), ("height", height.to_string())],
+    )
+}
+
+/// Dimensions seules : « 1280 × 720 ».
+pub fn dimensions(width: u32, height: u32) -> String {
+    format!("{width} × {height}")
+}
+
+/// Nom affiché d'un fichier : son dernier composant, ou le chemin entier (« / »).
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+        .into_owned()
+}
+
+/// Libellé de fichiers copiés : « rapport.pdf », « rapport.pdf et 2 autres ».
+pub fn files_label(paths: &[&Path], catalog: &Catalog) -> String {
+    let Some(first) = paths.first() else {
+        return String::new();
+    };
+    let name = file_name(first);
+    match paths.len() - 1 {
+        0 => name,
+        1 => fill(catalog.t("panel.files_one_more"), &[("name", name)]),
+        more => fill(
+            catalog.t("panel.files_more"),
+            &[("name", name), ("n", more.to_string())],
+        ),
+    }
+}
+
+/// Fin d'une liste de fichiers coupée : « et 3 autres ».
+pub fn more_files(hidden: usize, catalog: &Catalog) -> String {
+    fill(catalog.t("panel.more_files"), &[("n", hidden.to_string())])
+}
+
 fn date_parts(date: NaiveDate, catalog: &Catalog) -> [(&'static str, String); 4] {
     let weekday = date.weekday().number_from_monday();
     [
@@ -113,6 +161,26 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn images_are_labelled_with_their_dimensions_when_known() {
+        assert_eq!(image_label(1_280, 720, &fr()), "Image 1280 × 720");
+        assert_eq!(image_label(0, 0, &en()), "Image");
+        assert_eq!(dimensions(16, 9), "16 × 9");
+    }
+
+    #[test]
+    fn files_are_labelled_by_the_first_name_and_a_count() {
+        let a = Path::new("/Users/x/rapport.pdf");
+        let b = Path::new("/Users/x/notes.txt");
+        let c = Path::new("/");
+        assert_eq!(files_label(&[a], &fr()), "rapport.pdf");
+        assert_eq!(files_label(&[a, b], &fr()), "rapport.pdf et 1 autre");
+        assert_eq!(files_label(&[a, b, c], &fr()), "rapport.pdf et 2 autres");
+        assert_eq!(files_label(&[a, b, c], &en()), "rapport.pdf and 2 more");
+        assert_eq!(files_label(&[], &en()), "");
+        assert_eq!(file_name(c), "/");
     }
 
     #[test]

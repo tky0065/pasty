@@ -1,19 +1,28 @@
 //! Le Panneau : fenêtre flottante où l'utilisateur cherche et choisit un Élément.
 //!
-//! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné.
+//! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné
+//! (texte, image, ou icône et nom des fichiers). Espace l'agrandit à tout le Panneau.
 //! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
 //! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
 
-use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
-    ListAlignment, ListState, SharedString, Subscription, Window, WindowBounds, WindowHandle,
-    WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat,
+    KeyBinding, ListAlignment, ListState, ObjectFit, RetainAllImageCache, SharedString,
+    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions,
+    div, img, list, prelude::*, px, size,
 };
-use pasty_core::{Item, ItemId};
-use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
+use pasty_core::{ImageFiles, Item, ItemId, ItemKind};
+use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
 
 use crate::{
     format,
@@ -23,7 +32,10 @@ use crate::{
     theme::Theme,
 };
 
-actions!(panel, [Dismiss, SelectNext, SelectPrevious, Paste]);
+actions!(
+    panel,
+    [Dismiss, SelectNext, SelectPrevious, Paste, ToggleEnlarged]
+);
 
 /// Remet l'Élément donné dans le presse-papiers (texte complet) et compte l'Utilisation.
 /// Renvoie `false` si c'est impossible (Élément supprimé, presse-papiers refusé).
@@ -48,6 +60,15 @@ const LIST_WIDTH: f32 = 300.;
 const ROW_HEIGHT: f32 = 32.;
 const ICON_SIZE: f32 = 16.;
 const LABEL_WIDTH: f32 = 112.;
+const THUMBNAIL_SIZE: f32 = 20.;
+const FILE_ICON_SIZE: f32 = 64.;
+const LARGE_FILE_ICON_SIZE: f32 = 128.;
+const FACT_HEIGHT: f32 = 24.;
+/// Marges de l'aperçu (horizontale, verticale) et de l'aperçu agrandi.
+const PREVIEW_MARGIN: (f32, f32) = (24., 20.);
+const ENLARGED_MARGIN: f32 = 16.;
+/// Au-delà, la liste des fichiers d'un Élément s'arrête sur « et N autres ».
+const MAX_FILE_ROWS: usize = 200;
 
 /// Au-delà, l'aperçu tronque le contenu : l'afficher en entier figerait le Panneau.
 pub const PREVIEW_CHARS: usize = 20_000;
@@ -75,7 +96,15 @@ pub struct Panel {
     copier: Copier,
     /// Permission Accessibilité à l'ouverture : ⏎ colle, ou copie seulement.
     paste_allowed: bool,
+    /// Vrai pendant l'aperçu agrandi (Espace).
+    enlarged: bool,
     content: PanelContent,
+    /// Images affichées (vignettes, aperçus), libérées à la fermeture du Panneau.
+    images: Entity<RetainAllImageCache>,
+    /// Icônes Finder des fichiers déjà affichés, demandées une fois par chemin.
+    file_icons: RefCell<HashMap<PathBuf, Option<Arc<Image>>>>,
+    /// Taille totale des fichiers d'un Élément, lue une fois sur le disque.
+    file_sizes: RefCell<HashMap<ItemId, Option<u64>>>,
     rows: Rows,
     selection: Selection,
     list: ListState,
@@ -90,6 +119,7 @@ impl Panel {
             KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
             KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
             KeyBinding::new("enter", Paste, Some(KEY_CONTEXT)),
+            KeyBinding::new("space", ToggleEnlarged, Some(KEY_CONTEXT)),
         ]);
     }
 
@@ -138,6 +168,10 @@ impl Panel {
             previous_app,
             copier,
             paste_allowed: accessibility_granted(),
+            enlarged: false,
+            images: RetainAllImageCache::new(cx),
+            file_icons: RefCell::default(),
+            file_sizes: RefCell::default(),
             selection: Selection::new(content.items.len()),
             content,
             rows,
@@ -190,8 +224,20 @@ impl Panel {
         }
     }
 
+    /// Échap réduit d'abord l'aperçu agrandi, puis ferme le Panneau.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(window, cx);
+        if self.enlarged {
+            self.enlarged = false;
+            cx.notify();
+        } else {
+            self.close(window, cx);
+        }
+    }
+
+    /// Espace ouvre ou ferme l'aperçu agrandi de l'Élément sélectionné.
+    fn toggle_enlarged(&mut self, _: &ToggleEnlarged, _: &mut Window, cx: &mut Context<Self>) {
+        self.enlarged = !self.enlarged && self.selected_item().is_some();
+        cx.notify();
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -285,13 +331,14 @@ impl Panel {
                             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                             .child(self.app_icon(item, &theme))
+                            .children(self.kind_mark(item, &theme))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(13.))
-                                    .child(row_label(&item.text, &self.catalog)),
+                                    .child(item_label(item, &self.catalog)),
                             ),
                     )
                     .into_any_element()
@@ -328,6 +375,263 @@ impl Panel {
         }
     }
 
+    /// Vignette d'une image ou icône du premier fichier, entre l'icône d'App et le texte.
+    fn kind_mark(&self, item: &Item, theme: &Theme) -> Option<AnyElement> {
+        match item.kind {
+            ItemKind::Text => None,
+            ItemKind::Image => {
+                let frame = || {
+                    div()
+                        .size(px(THUMBNAIL_SIZE))
+                        .flex_none()
+                        .rounded(px(4.))
+                        .bg(theme.key)
+                };
+                let thumbnail = item
+                    .image
+                    .as_ref()
+                    .and_then(|image| image.thumbnail.clone());
+                Some(match thumbnail {
+                    Some(path) => {
+                        let key = theme.key;
+                        img(path)
+                            .size(px(THUMBNAIL_SIZE))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(move || {
+                                div()
+                                    .size(px(THUMBNAIL_SIZE))
+                                    .rounded(px(4.))
+                                    .bg(key)
+                                    .into_any_element()
+                            })
+                            .into_any_element()
+                    }
+                    None => frame().into_any_element(),
+                })
+            }
+            ItemKind::File => {
+                let first = *item.file_paths().first()?;
+                Some(self.file_icon_view(first, ICON_SIZE, theme))
+            }
+        }
+    }
+
+    /// Icône Finder d'un fichier à la taille `side`, ou une pastille neutre.
+    fn file_icon_view(&self, path: &Path, side: f32, theme: &Theme) -> AnyElement {
+        match self.file_icon(path) {
+            Some(icon) => img(icon).size(px(side)).flex_none().into_any_element(),
+            None => div()
+                .size(px(side))
+                .flex_none()
+                .rounded(px(4.))
+                .bg(theme.key)
+                .into_any_element(),
+        }
+    }
+
+    fn file_icon(&self, path: &Path) -> Option<Arc<Image>> {
+        self.file_icons
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                file_icon_tiff(path)
+                    .map(|tiff| Arc::new(Image::from_bytes(ImageFormat::Tiff, tiff)))
+            })
+            .clone()
+    }
+
+    /// Taille affichée d'un Élément : l'image, les fichiers sur le disque, ou le texte.
+    /// `None` quand aucun des fichiers n'existe plus.
+    fn displayed_size(&self, item: &Item) -> Option<u64> {
+        match item.kind {
+            ItemKind::Text => Some(item.byte_size),
+            ItemKind::Image => Some(item.image.as_ref().map_or(item.byte_size, |i| i.byte_size)),
+            ItemKind::File => *self
+                .file_sizes
+                .borrow_mut()
+                .entry(item.id)
+                .or_insert_with(|| files_size(&item.file_paths())),
+        }
+    }
+
+    /// Image entière, sans agrandissement au-delà de sa taille réelle, ajustée à
+    /// `max` points et cernée d'un filet.
+    fn picture(
+        &self,
+        image: &ImageFiles,
+        max: (f32, f32),
+        scale: f32,
+        theme: &Theme,
+    ) -> AnyElement {
+        let (width, height) = fit(
+            (image.width as f32 / scale, image.height as f32 / scale),
+            (max.0 - 2., max.1 - 2.),
+        );
+        let missing = self.catalog.t("preview.image_missing").to_owned();
+        let muted = theme.ink_muted;
+        let picture = img(image.content.clone())
+            .object_fit(ObjectFit::Contain)
+            .with_fallback(move || {
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(missing.clone())
+                    .into_any_element()
+            });
+        let picture = if width > 0. && height > 0. {
+            picture.w(px(width)).h(px(height))
+        } else {
+            picture.size_full()
+        };
+        div()
+            .flex_none()
+            .border_1()
+            .border_color(theme.rule)
+            .child(picture)
+            .into_any_element()
+    }
+
+    /// Fichiers d'un Élément : un seul en grand (icône, nom, dossier), plusieurs en
+    /// liste. Un fichier qui n'existe plus le dit.
+    fn files_view(&self, item: &Item, icon_side: f32, theme: &Theme) -> AnyElement {
+        let paths = item.file_paths();
+        if let [path] = paths.as_slice() {
+            let folder = path
+                .parent()
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .pb(px(8.))
+                        .child(self.file_icon_view(path, icon_side, theme)),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .text_center()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format::file_name(path)),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(theme.ink_muted)
+                        .child(folder),
+                )
+                .when(!path.exists(), |view| {
+                    view.child(
+                        div()
+                            .pt(px(8.))
+                            .text_size(px(12.))
+                            .text_color(theme.ink_muted)
+                            .child(self.catalog.t("preview.file_missing").to_owned()),
+                    )
+                })
+                .into_any_element();
+        }
+        let hidden = paths.len().saturating_sub(MAX_FILE_ROWS);
+        div()
+            .id(("files", item.id.0 as usize))
+            .size_full()
+            .overflow_y_scroll()
+            .children(paths.iter().take(MAX_FILE_ROWS).map(|path| {
+                let exists = path.exists();
+                div()
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.file_icon_view(path, ICON_SIZE, theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .when(!exists, |name| name.text_color(theme.ink_muted))
+                            .child(format::file_name(path)),
+                    )
+            }))
+            .when(hidden > 0, |list| {
+                list.child(
+                    div()
+                        .h(px(ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(theme.ink_muted)
+                        .child(format::more_files(hidden, &self.catalog)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Contenu de l'aperçu (ou de l'aperçu agrandi si `enlarged`).
+    fn content_view(
+        &self,
+        item: &Item,
+        enlarged: bool,
+        facts: usize,
+        scale: f32,
+        theme: &Theme,
+    ) -> AnyElement {
+        let (margin_x, margin_y) = if enlarged {
+            (ENLARGED_MARGIN, ENLARGED_MARGIN)
+        } else {
+            PREVIEW_MARGIN
+        };
+        let area = if enlarged {
+            enlarged_area()
+        } else {
+            preview_area(facts)
+        };
+        let max = (area.0 - 2. * margin_x, area.1 - 2. * margin_y);
+        let frame = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .px(px(margin_x))
+            .py(px(margin_y));
+        match (item.kind, item.image.as_ref()) {
+            (ItemKind::Image, Some(image)) => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.picture(image, max, scale, theme))
+                .into_any_element(),
+            (ItemKind::File, _) => {
+                let side = if enlarged {
+                    LARGE_FILE_ICON_SIZE
+                } else {
+                    FILE_ICON_SIZE
+                };
+                frame
+                    .child(self.files_view(item, side, theme))
+                    .into_any_element()
+            }
+            _ => frame
+                // Un identifiant par Élément : changer de sélection remonte en haut.
+                .id(("preview-content", item.id.0 as usize))
+                .overflow_y_scroll()
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .child(preview_text(item))
+                .into_any_element(),
+        }
+    }
+
     /// Repère de défilement : montre qu'il y a plus de lignes et où l'on se trouve.
     /// Absent quand toute la liste tient à l'écran.
     fn render_scroll_thumb(&self, theme: &Theme) -> Option<impl IntoElement> {
@@ -347,7 +651,7 @@ impl Panel {
         )
     }
 
-    fn render_preview(&self, item: &Item, theme: &Theme) -> impl IntoElement {
+    fn render_preview(&self, item: &Item, scale: f32, theme: &Theme) -> impl IntoElement {
         let catalog = &self.catalog;
         let app_name: SharedString = item.app.as_ref().map_or_else(
             || catalog.t("panel.unknown_app").to_owned().into(),
@@ -357,7 +661,7 @@ impl Panel {
             div()
                 .flex()
                 .items_center()
-                .min_h(px(24.))
+                .min_h(px(FACT_HEIGHT))
                 .child(
                     div()
                         .w(px(LABEL_WIDTH))
@@ -367,25 +671,20 @@ impl Panel {
                 )
                 .child(div().flex_1().min_w_0().child(value))
         };
+        let dimensions = item
+            .image
+            .as_ref()
+            .filter(|image| image.width > 0 && image.height > 0)
+            .map(|image| format::dimensions(image.width, image.height));
+        let size = self.displayed_size(item);
+        let facts = 3 + usize::from(dimensions.is_some()) + usize::from(size.is_some());
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .bg(theme.preview)
-            .child(
-                div()
-                    // Un identifiant par Élément : changer de sélection remonte en haut.
-                    .id(("preview-content", item.id.0 as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .py(px(20.))
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .child(preview_text(item)),
-            )
+            .child(self.content_view(item, false, facts, scale, theme))
             .child(
                 div()
                     .flex_none()
@@ -414,12 +713,18 @@ impl Panel {
                             ))
                             .into_any_element(),
                     ))
-                    .child(fact(
-                        "preview.size",
-                        div()
-                            .child(format::size(item.byte_size, catalog))
-                            .into_any_element(),
-                    ))
+                    .children(dimensions.map(|dimensions| {
+                        fact(
+                            "preview.dimensions",
+                            div().child(dimensions).into_any_element(),
+                        )
+                    }))
+                    .children(size.map(|size| {
+                        fact(
+                            "preview.size",
+                            div().child(format::size(size, catalog)).into_any_element(),
+                        )
+                    }))
                     .child(fact(
                         "preview.uses",
                         div().child(item.uses.to_string()).into_any_element(),
@@ -458,14 +763,16 @@ impl Panel {
     }
 
     fn render_help(&self, theme: &Theme) -> impl IntoElement {
-        let hint = |keys: &'static str, label: &str| {
+        let hints = |keys: &[&str], label: &str| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(keycap(keys, theme))
+                .children(keys.iter().map(|key| keycap(key.to_string(), theme)))
                 .child(self.catalog.t(label).to_owned())
         };
+        let hint = |keys: &str, label: &str| hints(&[keys], label);
+        let space = self.catalog.t("key.space");
         div()
             .flex_none()
             .h(px(HELP_HEIGHT))
@@ -482,14 +789,37 @@ impl Panel {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
                     .child(hint("↑ ↓", "help.navigate"))
             })
-            .child(hint("esc", "help.close"))
+            .map(|bar| {
+                if self.enlarged {
+                    bar.child(hints(&[space, "esc"], "help.shrink"))
+                } else if self.content.items.is_empty() {
+                    bar.child(hint("esc", "help.close"))
+                } else {
+                    bar.child(hint(space, "help.enlarge"))
+                        .child(hint("esc", "help.close"))
+                }
+            })
     }
 }
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
+        let scale = window.scale_factor();
+        let enlarged = self.selected_item().filter(|_| self.enlarged);
+        let title: SharedString = match enlarged {
+            Some(item) => item_label(item, &self.catalog).into(),
+            None => self.catalog.t("panel.title").to_owned().into(),
+        };
         let body = match self.selected_item() {
+            Some(item) if self.enlarged => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(theme.preview)
+                .child(self.content_view(item, true, 0, scale, &theme))
+                .into_any_element(),
             None => div()
                 .flex_1()
                 .min_h_0()
@@ -516,7 +846,7 @@ impl Render for Panel {
                         )
                         .children(self.render_scroll_thumb(&theme)),
                 )
-                .child(self.render_preview(item, &theme))
+                .child(self.render_preview(item, scale, &theme))
                 .into_any_element(),
         };
         div()
@@ -526,6 +856,8 @@ impl Render for Panel {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::paste_selected))
+            .on_action(cx.listener(Self::toggle_enlarged))
+            .image_cache(self.images.clone())
             .size_full()
             .flex()
             .flex_col()
@@ -544,7 +876,7 @@ impl Render for Panel {
                     .border_color(theme.rule)
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.catalog.t("panel.title").to_owned()),
+                    .child(div().min_w_0().truncate().child(title)),
             )
             .child(body)
             .child(self.render_help(&theme))
@@ -660,6 +992,52 @@ fn row_label(text: &str, catalog: &Catalog) -> String {
     }
 }
 
+/// Texte d'une ligne de la liste et titre de l'aperçu agrandi, selon le Type d'élément.
+fn item_label(item: &Item, catalog: &Catalog) -> String {
+    match item.kind {
+        ItemKind::Text => row_label(&item.text, catalog),
+        ItemKind::Image => item.image.as_ref().map_or_else(
+            || format::image_label(0, 0, catalog),
+            |image| format::image_label(image.width, image.height, catalog),
+        ),
+        ItemKind::File => format::files_label(&item.file_paths(), catalog),
+    }
+}
+
+/// Taille totale des fichiers qui existent encore ; `None` si aucun n'existe.
+fn files_size(paths: &[&Path]) -> Option<u64> {
+    paths
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .reduce(|a, b| a.saturating_add(b))
+}
+
+/// Dimensions affichées d'une image de `natural` points dans `max` points : réduite
+/// pour tenir en gardant ses proportions, jamais agrandie.
+fn fit(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+    let (width, height) = natural;
+    if width <= 0. || height <= 0. {
+        return (0., 0.);
+    }
+    let scale = (max.0 / width).min(max.1 / height).clamp(0., 1.);
+    (width * scale, height * scale)
+}
+
+/// Place du contenu dans l'aperçu (sans ses marges), au-dessus de `facts` faits.
+fn preview_area(facts: usize) -> (f32, f32) {
+    let facts_height = 2. * 12. + 1. + FACT_HEIGHT * facts as f32;
+    (
+        PANEL_SIZE.0 - LIST_WIDTH - 1.,
+        PANEL_SIZE.1 - BAR_HEIGHT - HELP_HEIGHT - facts_height,
+    )
+}
+
+/// Place du contenu dans l'aperçu agrandi : tout le corps du Panneau.
+fn enlarged_area() -> (f32, f32) {
+    (PANEL_SIZE.0, PANEL_SIZE.1 - BAR_HEIGHT - HELP_HEIGHT)
+}
+
 /// Contenu montré dans l'aperçu, marqué « … » quand ce n'est que son début.
 fn preview_text(item: &Item) -> String {
     if item.is_excerpt() {
@@ -675,6 +1053,62 @@ pub type PanelWindow = WindowHandle<Panel>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_shrink_to_fit_but_never_grow() {
+        assert_eq!(fit((100., 50.), (400., 400.)), (100., 50.));
+        assert_eq!(fit((800., 400.), (400., 400.)), (400., 200.));
+        assert_eq!(fit((400., 800.), (400., 200.)), (100., 200.));
+        assert_eq!(fit((0., 10.), (400., 400.)), (0., 0.));
+    }
+
+    #[test]
+    fn the_preview_area_leaves_room_for_the_facts() {
+        let (width, height) = preview_area(4);
+        assert_eq!(width, 419.);
+        assert_eq!(height, 460. - 44. - 28. - 25. - 96.);
+        assert!(preview_area(5).1 < height);
+        assert_eq!(enlarged_area(), (720., 388.));
+    }
+
+    #[test]
+    fn items_are_labelled_by_kind() {
+        let catalog = Catalog::load(pasty_core::Language::Fr);
+        let mut item = Item {
+            id: pasty_core::ItemId(1),
+            kind: ItemKind::File,
+            text: "/Users/x/a.pdf\n/Users/x/b.txt".into(),
+            image: None,
+            byte_size: 28,
+            app: None,
+            first_copied_at: pasty_core::Timestamp(0),
+            last_copied_at: pasty_core::Timestamp(0),
+            uses: 1,
+        };
+        assert_eq!(item_label(&item, &catalog), "a.pdf et 1 autre");
+        item.kind = ItemKind::Image;
+        assert_eq!(item_label(&item, &catalog), "Image");
+        item.image = Some(ImageFiles {
+            content: "/tmp/1.bin".into(),
+            byte_size: 10,
+            thumbnail: None,
+            width: 640,
+            height: 480,
+        });
+        assert_eq!(item_label(&item, &catalog), "Image 640 × 480");
+        item.kind = ItemKind::Text;
+        assert_eq!(item_label(&item, &catalog), "/Users/x/a.pdf /Users/x/b.txt");
+    }
+
+    #[test]
+    fn missing_files_have_no_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"12345").unwrap();
+        let gone = dir.path().join("parti.txt");
+        assert_eq!(files_size(&[&file, &gone]), Some(5));
+        assert_eq!(files_size(&[&gone]), None);
+    }
 
     #[test]
     fn summaries_fit_on_one_line() {
@@ -731,7 +1165,9 @@ mod tests {
     fn excerpts_are_marked_in_the_preview() {
         let mut item = Item {
             id: pasty_core::ItemId(1),
+            kind: ItemKind::Text,
             text: "début".into(),
+            image: None,
             byte_size: 6,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),
