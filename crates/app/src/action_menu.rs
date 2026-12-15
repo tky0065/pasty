@@ -1,7 +1,7 @@
 //! Le Menu d'actions (⌘K) : les actions possibles sur l'Élément sélectionné, choisies
 //! au clavier (↑ ↓ ⏎) ou à la souris.
 
-use pasty_core::{Item, ItemKind};
+use pasty_core::Item;
 
 use crate::history::Selection;
 
@@ -40,9 +40,10 @@ impl MenuAction {
     }
 }
 
-/// Vrai si l'Élément a un texte brut à coller : une image copiée sans texte n'en a pas.
+/// Vrai si « Coller sans mise en forme » a un sens : l'Élément est fait de texte (brut,
+/// enrichi, lien, couleur). Une image ou des fichiers se collent tels quels.
 pub fn has_plain_text(item: &Item) -> bool {
-    item.kind != ItemKind::Image || !item.text.is_empty()
+    item.kind.is_text()
 }
 
 /// Les actions possibles sur `item`, dans l'ordre du menu.
@@ -106,7 +107,7 @@ impl ActionMenu {
 mod tests {
     use super::*;
     use crate::i18n::Catalog;
-    use pasty_core::{ItemId, Timestamp};
+    use pasty_core::{ItemId, ItemKind, Timestamp};
 
     fn item(kind: ItemKind, text: &str) -> Item {
         Item {
@@ -121,27 +122,34 @@ mod tests {
             uses: 1,
             sensitive: false,
             pinned: false,
+            extra_size: 0,
         }
     }
 
     #[test]
-    fn text_and_files_offer_every_action() {
+    fn text_items_offer_every_action() {
         use MenuAction::*;
         let all = vec![Paste, PastePlain, TogglePin, Delete];
-        assert_eq!(actions_for(&item(ItemKind::Text, "a")), all);
-        assert_eq!(actions_for(&item(ItemKind::File, "/a.pdf")), all);
-        assert_eq!(
-            actions_for(&item(ItemKind::Image, "https://a.fr/i.png")),
-            all
-        );
+        for kind in [
+            ItemKind::Text,
+            ItemKind::RichText,
+            ItemKind::Link,
+            ItemKind::Color,
+        ] {
+            assert_eq!(actions_for(&item(kind, "a")), all, "{kind:?}");
+        }
     }
 
     #[test]
-    fn an_image_without_text_cannot_be_pasted_as_plain_text() {
-        assert_eq!(
-            actions_for(&item(ItemKind::Image, "")),
-            vec![MenuAction::Paste, MenuAction::TogglePin, MenuAction::Delete]
-        );
+    fn images_and_files_are_pasted_as_they_are() {
+        use MenuAction::*;
+        for kind in [ItemKind::Image, ItemKind::File] {
+            assert_eq!(
+                actions_for(&item(kind, "/a.pdf")),
+                vec![Paste, TogglePin, Delete],
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

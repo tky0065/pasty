@@ -5,6 +5,7 @@
 //! lancement, affiche l'Accueil.
 
 mod action_menu;
+mod assets;
 mod data_dir;
 mod format;
 mod history;
@@ -25,16 +26,19 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
-use pasty_core::{AppSource, ItemId, Thumbnail, Timestamp, resolve_language, thumbnail};
+use pasty_core::{
+    AppSource, ItemId, PasteFormat, Representation, Thumbnail, Timestamp, resolve_language,
+    thumbnail,
+};
 use pasty_platform::{
     Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
     PlatformEvent, PreviousApp, Shortcut, confirm,
 };
-use pasty_store::{NewImage, PasteContent, Pasted, Store};
+use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
-    panel::{AppIcons, Copier, Deleter, Panel, PanelContent, PanelWindow, Pinner},
+    panel::{AppIcons, HistoryAccess, Panel, PanelContent, PanelWindow},
     welcome::Welcome,
 };
 
@@ -142,11 +146,12 @@ impl History {
         }
         if let Some(Copied {
             clip,
+            representations,
             app,
             sensitive,
         }) = self.watcher.poll()
         {
-            self.capture(&clip, app, sensitive);
+            self.capture(&clip, &representations, app, sensitive);
         }
     }
 
@@ -159,8 +164,15 @@ impl History {
         }
     }
 
-    /// Enregistre une copie, et l'icône de son App source si elle manque encore.
-    fn capture(&mut self, clip: &Clip, front: Option<FrontApp>, sensitive: bool) {
+    /// Enregistre une copie (avec les autres Représentations d'un texte), et l'icône de
+    /// son App source si elle manque encore.
+    fn capture(
+        &mut self,
+        clip: &Clip,
+        representations: &[Representation],
+        front: Option<FrontApp>,
+        sensitive: bool,
+    ) {
         let Some(store) = self.store.as_mut() else {
             return;
         };
@@ -170,7 +182,15 @@ impl History {
         });
         let now = Timestamp::now();
         let captured = match clip {
-            Clip::Text(text) => store.capture_text_marked(text, app.as_ref(), sensitive, now),
+            Clip::Text(text) => store.capture_rich_text(
+                CopiedText {
+                    text,
+                    representations,
+                    app: app.as_ref(),
+                    sensitive,
+                },
+                now,
+            ),
             Clip::Files(paths) => store.capture_files(paths, app.as_ref(), sensitive, now),
             Clip::Image(image) => store.capture_image(
                 &NewImage {
@@ -221,15 +241,16 @@ impl History {
         }
     }
 
-    /// Remet l'Élément `id` dans le presse-papiers pour le coller (texte complet, image
-    /// ou fichiers, marqués confidentiels s'il est sensible) et compte l'Utilisation. Avec
-    /// `plain` (« Coller sans mise en forme »), seulement son texte brut. Ce changement
-    /// du presse-papiers n'est pas recapturé.
-    fn copy_for_paste(&mut self, id: ItemId, plain: bool) -> bool {
+    /// Remet l'Élément `id` dans le presse-papiers pour le coller (texte complet avec
+    /// toutes ses Représentations ou sans mise en forme selon `format`, image ou
+    /// fichiers, marqués confidentiels s'il est sensible) et compte l'Utilisation. Ce
+    /// changement du presse-papiers n'est pas recapturé.
+    fn copy_for_paste(&mut self, id: ItemId, format: PasteFormat) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        let Pasted { content, sensitive } = match store.use_for_paste(id, Timestamp::now()) {
+        let pasted = store.use_for_paste(id, format, Timestamp::now());
+        let Pasted { content, sensitive } = match pasted {
             Ok(Some(pasted)) => pasted,
             Ok(None) => {
                 eprintln!("pasty : Élément introuvable, rien à coller");
@@ -240,23 +261,12 @@ impl History {
                 return false;
             }
         };
-        let written = match (plain, content) {
-            (true, content) => match content.plain_text() {
-                Some(text) => self.watcher.write_text(&text, sensitive),
-                None => false,
-            },
-            (false, content) => self.write(content, sensitive),
-        };
-        if !written {
-            eprintln!("pasty : presse-papiers refusé, rien à coller");
-        }
-        written
-    }
-
-    /// Remet un contenu complet dans le presse-papiers.
-    fn write(&mut self, content: PasteContent, sensitive: bool) -> bool {
-        match content {
+        let written = match content {
             PasteContent::Text(text) => self.watcher.write_text(&text, sensitive),
+            PasteContent::RichText {
+                text,
+                representations,
+            } => self.watcher.write_rich(&text, &representations, sensitive),
             PasteContent::Files(paths) => self.watcher.write_files(&paths, sensitive),
             PasteContent::Image { path, uti, text } => match std::fs::read(&path) {
                 Ok(bytes) => self.watcher.write_image(&bytes, &uti, &text, sensitive),
@@ -266,7 +276,24 @@ impl History {
                     !text.is_empty() && self.watcher.write_text(&text, sensitive)
                 }
             },
+        };
+        if !written {
+            eprintln!("pasty : presse-papiers refusé, rien à coller");
         }
+        written
+    }
+
+    /// Le début des Représentations enrichies de l'Élément `id`, pour son aperçu.
+    fn representations(&self, id: ItemId) -> Vec<Representation> {
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        store
+            .representation_heads(id, panel::PREVIEW_SOURCE_BYTES)
+            .unwrap_or_else(|error| {
+                eprintln!("pasty : Représentations illisibles : {error:#}");
+                Vec::new()
+            })
     }
 
     /// Épingle ou désépingle l'Élément `id` (⌘P dans le Panneau).
@@ -325,66 +352,68 @@ fn tiff_image(bytes: Vec<u8>) -> Arc<Image> {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        cx.set_activation_policy(ActivationPolicy::Accessory);
-        Panel::bind_keys(cx);
-        Welcome::bind_keys(cx);
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+            Panel::bind_keys(cx);
+            Welcome::bind_keys(cx);
 
-        let catalog = Rc::new(Catalog::load(resolve_language(
-            sys_locale::get_locale().as_deref(),
-        )));
-        let (events_tx, events) = mpsc::unbounded();
+            let catalog = Rc::new(Catalog::load(resolve_language(
+                sys_locale::get_locale().as_deref(),
+            )));
+            let (events_tx, events) = mpsc::unbounded();
 
-        let labels = MenuLabels {
-            open: catalog.t("menu.open").to_owned(),
-            pause: catalog.t("menu.pause").to_owned(),
-            resume: catalog.t("menu.resume").to_owned(),
-            clear_history: catalog.t("menu.clear_history").to_owned(),
-            settings: catalog.t("menu.settings").to_owned(),
-            quit: catalog.t("menu.quit").to_owned(),
-            paused_tooltip: catalog.t("menu.paused_tooltip").to_owned(),
-        };
-        let menu_bar = match MenuBar::install(labels, Shortcut::DEFAULT, events_tx.clone()) {
-            Ok(menu_bar) => Some(menu_bar),
-            Err(error) => {
-                eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
-                None
+            let labels = MenuLabels {
+                open: catalog.t("menu.open").to_owned(),
+                pause: catalog.t("menu.pause").to_owned(),
+                resume: catalog.t("menu.resume").to_owned(),
+                clear_history: catalog.t("menu.clear_history").to_owned(),
+                settings: catalog.t("menu.settings").to_owned(),
+                quit: catalog.t("menu.quit").to_owned(),
+                paused_tooltip: catalog.t("menu.paused_tooltip").to_owned(),
+            };
+            let menu_bar = match MenuBar::install(labels, Shortcut::DEFAULT, events_tx.clone()) {
+                Ok(menu_bar) => Some(menu_bar),
+                Err(error) => {
+                    eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
+                    None
+                }
+            };
+            // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
+            let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
+                Ok(shortcut) => Some(shortcut),
+                Err(error) => {
+                    eprintln!("pasty : raccourci global indisponible : {error:#}");
+                    None
+                }
+            };
+
+            if let Some(marker) = data_dir::welcomed_marker()
+                && data_dir::needs_welcome(&marker)
+            {
+                Welcome::open(catalog.clone(), marker, cx);
             }
-        };
-        // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
-        let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
-            Ok(shortcut) => Some(shortcut),
-            Err(error) => {
-                eprintln!("pasty : raccourci global indisponible : {error:#}");
-                None
-            }
-        };
 
-        if let Some(marker) = data_dir::welcomed_marker()
-            && data_dir::needs_welcome(&marker)
-        {
-            Welcome::open(catalog.clone(), marker, cx);
-        }
-
-        let history = Rc::new(RefCell::new(History::open()));
-        cx.spawn({
-            let history = history.clone();
-            async move |cx| retention_loop(history, cx).await
-        })
-        .detach();
-        cx.spawn({
-            let history = history.clone();
-            async move |cx| capture_loop(history, cx).await
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            // Garder le raccourci vivant aussi longtemps que l'app ; l'icône vit dans
-            // la boucle, qui la met à jour.
-            let _shortcut = shortcut;
-            run_event_loop(events, history, catalog, menu_bar, cx).await;
-        })
-        .detach();
-    });
+            let history = Rc::new(RefCell::new(History::open()));
+            cx.spawn({
+                let history = history.clone();
+                async move |cx| retention_loop(history, cx).await
+            })
+            .detach();
+            cx.spawn({
+                let history = history.clone();
+                async move |cx| capture_loop(history, cx).await
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                // Garder le raccourci vivant aussi longtemps que l'app ; l'icône vit dans
+                // la boucle, qui la met à jour.
+                let _shortcut = shortcut;
+                run_event_loop(events, history, catalog, menu_bar, cx).await;
+            })
+            .detach();
+        });
 }
 
 /// Capture chaque nouvelle copie, tant que l'app tourne, puis calcule hors du thread
@@ -428,17 +457,24 @@ async fn run_event_loop(
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
-    let copier: Copier = {
+    let copier = {
         let history = history.clone();
-        Rc::new(move |id, plain| history.borrow_mut().copy_for_paste(id, plain))
+        Rc::new(move |id, format| history.borrow_mut().copy_for_paste(id, format))
     };
-    let pinner: Pinner = {
-        let history = history.clone();
-        Rc::new(move |id, pinned| history.borrow_mut().set_pinned(id, pinned))
-    };
-    let deleter: Deleter = {
-        let history = history.clone();
-        Rc::new(move |id| history.borrow_mut().delete(id))
+    let access = HistoryAccess {
+        copier,
+        deleter: {
+            let history = history.clone();
+            Rc::new(move |id| history.borrow_mut().delete(id))
+        },
+        pinner: {
+            let history = history.clone();
+            Rc::new(move |id, pinned| history.borrow_mut().set_pinned(id, pinned))
+        },
+        reader: {
+            let history = history.clone();
+            Rc::new(move |id| history.borrow().representations(id))
+        },
     };
     while let Some(event) = events.next().await {
         match event {
@@ -479,25 +515,12 @@ async fn run_event_loop(
                 let previous_app = PreviousApp::capture();
                 let content = history.borrow_mut().panel_content();
                 let catalog = catalog.clone();
-                let copier = copier.clone();
-                let deleter = deleter.clone();
-                let pinner = pinner.clone();
+                let access = access.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| {
-                            Panel::new(
-                                content,
-                                catalog,
-                                previous_app,
-                                copier,
-                                deleter,
-                                pinner,
-                                window,
-                                cx,
-                            )
-                        })
+                        cx.new(|cx| Panel::new(content, catalog, previous_app, access, window, cx))
                     })
                 });
                 match opening.await {

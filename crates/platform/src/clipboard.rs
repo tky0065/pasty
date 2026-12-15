@@ -8,7 +8,10 @@ use objc2_app_kit::{
     NSImage, NSPasteboard, NSPasteboardWriting, NSRunningApplication, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSData, NSSize, NSString, NSURL};
-use pasty_core::{CONCEALED_MARKER, ItemKind, classify, is_sensitive_marker, keeps_binary};
+use pasty_core::{
+    CONCEALED_MARKER, ItemKind, KEPT_REPRESENTATIONS, Representation, classify,
+    is_sensitive_marker, keeps_binary,
+};
 
 use crate::focus::is_other_app;
 
@@ -75,6 +78,9 @@ pub struct CopiedImage {
 /// Une copie, avec l'app au premier plan à ce moment-là.
 pub struct Copied {
     pub clip: Clip,
+    /// Pour un texte, ses autres Représentations gardées ([`KEPT_REPRESENTATIONS`] :
+    /// RTF, HTML, URL) ; aucune pour une image ou des fichiers.
+    pub representations: Vec<Representation>,
     pub app: Option<FrontApp>,
     /// Copie signalée confidentielle (`org.nspasteboard.ConcealedType`…) : à capturer
     /// comme Élément sensible.
@@ -167,8 +173,18 @@ impl ClipboardWatcher {
             return None;
         }
         let types = self.types();
+        let clip = self.read(&types)?;
+        let representations = match clip {
+            Clip::Text(_) => kept_representations(&types, |uti| {
+                self.pasteboard
+                    .dataForType(&NSString::from_str(uti))
+                    .map(|data| data.to_vec())
+            }),
+            Clip::Files(_) | Clip::Image(_) => Vec::new(),
+        };
         Some(Copied {
-            clip: self.read(&types)?,
+            clip,
+            representations,
             app: FrontApp::frontmost(),
             sensitive: is_sensitive_marker(&types),
         })
@@ -191,7 +207,8 @@ impl ClipboardWatcher {
             .map(|text| text.to_string());
         let as_text = |text: Option<String>| text.filter(|t| !t.is_empty()).map(Clip::Text);
         match classify(has(FILE_URL_TYPE), image_type.is_some(), text.as_deref())? {
-            ItemKind::Text => as_text(text),
+            // `classify` ne distingue pas les sortes de texte : le Store s'en charge.
+            ItemKind::Text | ItemKind::RichText | ItemKind::Link | ItemKind::Color => as_text(text),
             ItemKind::File => {
                 let paths = self.file_paths();
                 if paths.is_empty() {
@@ -261,6 +278,35 @@ impl ClipboardWatcher {
         })
     }
 
+    /// Remplace le contenu du presse-papiers par `text` et ses autres Représentations
+    /// (RTF, HTML…), pour que l'app où l'on colle retrouve la mise en forme d'origine.
+    /// Renvoie `false` si macOS a refusé le texte ; une Représentation refusée laisse
+    /// coller au moins le texte brut.
+    pub fn write_rich(
+        &mut self,
+        text: &str,
+        representations: &[Representation],
+        concealed: bool,
+    ) -> bool {
+        self.replace(concealed, |pasteboard| {
+            // Le texte brut d'abord : une Représentation refusée ne doit pas laisser le
+            // presse-papiers vide, on collera au moins le texte.
+            let written = pasteboard.setString_forType(
+                &NSString::from_str(text),
+                &NSString::from_str(PLAIN_TEXT_TYPE),
+            );
+            for rep in representations {
+                if !pasteboard.setData_forType(
+                    Some(&NSData::with_bytes(&rep.data)),
+                    &NSString::from_str(&rep.uti),
+                ) {
+                    eprintln!("pasty : Représentation {} refusée au collage", rep.uti);
+                }
+            }
+            written
+        })
+    }
+
     /// Remplace le contenu du presse-papiers par ces fichiers, comme une copie dans le
     /// Finder. Renvoie `false` si macOS l'a refusé.
     pub fn write_files(&mut self, paths: &[PathBuf], concealed: bool) -> bool {
@@ -312,9 +358,87 @@ impl Default for ClipboardWatcher {
     }
 }
 
+/// Les Représentations à garder parmi les types `types` d'une copie de texte, lues par
+/// `read`, dans l'ordre du presse-papiers. Au-delà de 50 Mo en tout, aucune : seul le
+/// texte brut est gardé.
+fn kept_representations(
+    types: &[String],
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Vec<Representation> {
+    let mut total = 0u64;
+    let mut kept: Vec<Representation> = Vec::new();
+    for uti in types {
+        if !KEPT_REPRESENTATIONS.contains(&uti.as_str()) || kept.iter().any(|r| r.uti == *uti) {
+            continue;
+        }
+        let Some(data) = read(uti) else { continue };
+        total = total.saturating_add(data.len() as u64);
+        if !keeps_binary(total) {
+            eprintln!("pasty : mise en forme de plus de 50 Mo : seul le texte brut est gardé");
+            return Vec::new();
+        }
+        kept.push(Representation::new(uti.clone(), data));
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pasty_core::MAX_BINARY_BYTES;
+
+    #[test]
+    fn only_rich_text_and_link_representations_are_kept() {
+        let types: Vec<String> = [
+            "public.utf8-plain-text",
+            "public.rtf",
+            "com.apple.iWork.pasteboardState",
+            "public.html",
+            "public.rtf",
+            "public.png",
+            "public.url",
+        ]
+        .map(String::from)
+        .to_vec();
+        let kept = kept_representations(&types, |uti| Some(uti.as_bytes().to_vec()));
+        let utis: Vec<&str> = kept.iter().map(|rep| rep.uti.as_str()).collect();
+        assert_eq!(utis, ["public.rtf", "public.html", "public.url"]);
+        assert_eq!(kept[0].data, b"public.rtf");
+    }
+
+    #[test]
+    fn oversized_or_unreadable_representations_are_dropped() {
+        let types = vec!["public.rtf".to_owned(), "public.html".to_owned()];
+        let huge = MAX_BINARY_BYTES as usize + 1;
+        assert!(
+            kept_representations(&types, |uti| (uti == "public.html").then(|| vec![0; huge]))
+                .is_empty()
+        );
+        let kept = kept_representations(&types, |uti| (uti == "public.html").then(Vec::new));
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn written_rich_text_reads_back_with_all_its_representations() {
+        let mut board = Private::new();
+        let reps = [
+            Representation::new("public.rtf", br"{\rtf1 \b gras}".to_vec()),
+            Representation::new("public.html", b"<b>gras</b>".to_vec()),
+        ];
+        assert!(board.0.write_rich("gras", &reps, true));
+        assert!(board.0.poll().is_none());
+        let types = board.0.types();
+        assert!(types.iter().any(|t| t == CONCEALED_MARKER));
+        assert_eq!(board.0.read(&types), Some(Clip::Text("gras".into())));
+        let read = kept_representations(&types, |uti| {
+            board
+                .0
+                .pasteboard
+                .dataForType(&NSString::from_str(uti))
+                .map(|data| data.to_vec())
+        });
+        assert_eq!(read, reps);
+    }
 
     #[test]
     fn a_change_is_reported_once() {

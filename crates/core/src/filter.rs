@@ -2,7 +2,7 @@
 //! Ils se combinent avec la recherche : le Filtre choisit les candidats, la recherche
 //! les classe.
 
-use crate::{Item, ItemKind, kind::is_web_address};
+use crate::{Item, ItemKind};
 
 /// Une restriction de la liste du Panneau. Les Collections (#10) s'y ajouteront.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -10,7 +10,7 @@ pub enum Filter {
     /// Tout l'Historique.
     #[default]
     All,
-    /// Le texte, sauf les liens.
+    /// Le texte brut ou enrichi et les couleurs, sauf les liens.
     Text,
     /// Les adresses web copiées seules.
     Links,
@@ -46,7 +46,7 @@ impl Filter {
     pub fn matches(self, item: &Item) -> bool {
         match self {
             Filter::All => true,
-            Filter::Text => item.kind == ItemKind::Text && !is_link(item),
+            Filter::Text => item.kind.is_text() && !is_link(item),
             Filter::Links => is_link(item),
             Filter::Images => item.kind == ItemKind::Image,
             Filter::Files => item.kind == ItemKind::File,
@@ -92,13 +92,11 @@ pub fn listed(items: &[Item], filter: Filter) -> Vec<usize> {
     listed
 }
 
-/// Vrai pour un texte fait d'une seule adresse web. Un Élément sensible n'est jamais
-/// un lien : le Filtre ne doit rien révéler de son contenu.
+/// Vrai pour un lien que le Filtre « Liens » peut montrer. Un Élément sensible n'est
+/// jamais un lien pour les Filtres : il reste parmi le texte, sans rien révéler de son
+/// contenu.
 pub fn is_link(item: &Item) -> bool {
-    item.kind == ItemKind::Text
-        && item
-            .searchable_text()
-            .is_some_and(|text| is_web_address(text))
+    item.kind == ItemKind::Link && !item.sensitive
 }
 
 #[cfg(test)]
@@ -119,6 +117,7 @@ mod tests {
             uses: 1,
             sensitive: false,
             pinned: false,
+            extra_size: 0,
         }
     }
 
@@ -144,23 +143,24 @@ mod tests {
         pinned.pinned = true;
         vec![
             item(ItemKind::Text, "Bonjour à tous"),
-            item(ItemKind::Text, "  https://pasty.app/aide  "),
+            item(ItemKind::Link, "https://pasty.app/aide"),
             image,
             item(ItemKind::File, "/Users/x/rapport.pdf"),
             pinned,
-            item(ItemKind::Text, "voir https://example.com"),
+            item(ItemKind::RichText, "voir la facture"),
+            item(ItemKind::Color, "#ff5733"),
         ]
     }
 
     #[test]
     fn all_keeps_everything() {
-        assert_eq!(passing(Filter::All, &history()), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(passing(Filter::All, &history()), vec![0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
     fn each_type_filter_keeps_its_type() {
         let items = history();
-        assert_eq!(passing(Filter::Text, &items), vec![0, 4, 5]);
+        assert_eq!(passing(Filter::Text, &items), vec![0, 4, 5, 6]);
         assert_eq!(passing(Filter::Links, &items), vec![1]);
         assert_eq!(passing(Filter::Images, &items), vec![2]);
         assert_eq!(passing(Filter::Files, &items), vec![3]);
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_pinned_item_also_passes_its_type_filter() {
-        let mut link = item(ItemKind::Text, "http://a.fr");
+        let mut link = item(ItemKind::Link, "http://a.fr");
         link.pinned = true;
         assert!(Filter::Links.matches(&link));
         assert!(Filter::Pinned.matches(&link));
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_sensitive_address_is_text_not_a_link() {
-        let mut secret = item(ItemKind::Text, "https://reset.example.com/token=abc");
+        let mut secret = item(ItemKind::Link, "https://reset.example.com/token=abc");
         secret.sensitive = true;
         assert!(!is_link(&secret));
         assert!(!Filter::Links.matches(&secret));
@@ -186,10 +186,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lone_web_address_is_a_link() {
-        assert!(is_link(&item(ItemKind::Text, "https://a.fr/b?c=d")));
-        assert!(!is_link(&item(ItemKind::Text, "ftp://a.fr")));
-        assert!(!is_link(&item(ItemKind::Text, "https://a.fr et b")));
+    fn only_link_items_are_links() {
+        assert!(is_link(&item(ItemKind::Link, "https://a.fr/b?c=d")));
+        assert!(!is_link(&item(ItemKind::Text, "https://a.fr")));
         assert!(!is_link(&item(ItemKind::Image, "https://a.fr/i.png")));
     }
 
