@@ -368,6 +368,28 @@ impl Store {
         read_representations(&self.conn, id)
     }
 
+    /// Le début (au plus `max_bytes` octets) de chaque Représentation enrichie de
+    /// l'Élément `id`, de quoi en tirer un aperçu sans lire des mégaoctets.
+    pub fn representation_heads(
+        &self,
+        id: ItemId,
+        max_bytes: usize,
+    ) -> Result<Vec<Representation>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uti, substr(data, 1, ?2) FROM item_representations
+             WHERE item_id = ?1 ORDER BY uti",
+        )?;
+        let reps = stmt
+            .query_map(rusqlite::params![id.0, max_bytes as i64], |row| {
+                Ok(Representation {
+                    uti: row.get(0)?,
+                    data: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(reps)
+    }
+
     /// Prépare le collage de l'Élément `id` : renvoie ce qu'il faut remettre dans le
     /// presse-papiers (texte complet avec ou sans ses autres Représentations selon
     /// `format`, fichiers ou image, et s'il est sensible), le remonte en tête et augmente
@@ -2401,5 +2423,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!again.is_new);
+    }
+
+    #[test]
+    fn representation_heads_are_cut_to_the_asked_size() {
+        let mut store = Store::open_in_memory().unwrap();
+        let rtf = Representation::new(RTF, vec![b'r'; 10_000]);
+        let html = Representation::new(HTML, b"<b>x</b>".to_vec());
+        let id = capture_copy(&mut store, "x", &[rtf, html], 1_000).id;
+        let heads = store.representation_heads(id, 100).unwrap();
+        let sizes: Vec<_> = heads
+            .iter()
+            .map(|rep| (rep.uti.as_str(), rep.data.len()))
+            .collect();
+        assert_eq!(sizes, [(HTML, 8), (RTF, 100)]);
+        assert_eq!(heads[1].data, vec![b'r'; 100]);
+        assert_eq!(store.representations(id).unwrap()[1].data.len(), 10_000);
     }
 }

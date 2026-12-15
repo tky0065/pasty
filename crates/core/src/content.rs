@@ -99,6 +99,11 @@ impl Rgba {
 /// sans opacité) ou en `rgb()` / `rgba()`. Espaces autour ignorés.
 pub fn parse_color(text: &str) -> Option<Rgba> {
     let text = text.trim();
+    // Une couleur tient en quelques dizaines de caractères : inutile de copier un long
+    // texte pour le vérifier.
+    if text.len() > MAX_COLOR_LEN {
+        return None;
+    }
     if let Some(hex) = text.strip_prefix('#') {
         return parse_hex(hex);
     }
@@ -110,8 +115,16 @@ pub fn parse_color(text: &str) -> Option<Rgba> {
     parse_rgb_args(inner)
 }
 
+/// Plus long texte qui peut écrire une couleur (`rgba(255, 255, 255, 0.5)` et marges).
+const MAX_COLOR_LEN: usize = 64;
+
 fn parse_hex(hex: &str) -> Option<Rgba> {
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // `#123`, `#404` ou `#2024` sont plus souvent un numéro (ticket, erreur, année)
+    // qu'une couleur : en forme courte, il faut au moins une lettre.
+    if hex.len() <= 4 && hex.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok();
@@ -434,5 +447,21 @@ mod tests {
             &[Representation::new(RTF, b"R".to_vec())]
         ));
         assert!(same_representations(&[], &[]));
+    }
+
+    #[test]
+    fn short_numbers_after_a_hash_are_not_colors() {
+        for text in ["#123", "#404", "#2024", "#1234"] {
+            assert_eq!(parse_color(text), None, "{text}");
+            assert_eq!(detect_item_type(text, &[]), ItemKind::Text, "{text}");
+        }
+        assert!(parse_color("#1a3").is_some());
+        assert!(parse_color("#112233").is_some());
+    }
+
+    #[test]
+    fn a_long_text_is_never_a_color() {
+        let long = format!("rgb(1, 2, 3){}", " ".repeat(10)) + &"x".repeat(100);
+        assert_eq!(parse_color(&long), None);
     }
 }

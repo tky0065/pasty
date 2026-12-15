@@ -280,7 +280,8 @@ impl ClipboardWatcher {
 
     /// Remplace le contenu du presse-papiers par `text` et ses autres Représentations
     /// (RTF, HTML…), pour que l'app où l'on colle retrouve la mise en forme d'origine.
-    /// Renvoie `false` si macOS l'a refusé.
+    /// Renvoie `false` si macOS a refusé le texte ; une Représentation refusée laisse
+    /// coller au moins le texte brut.
     pub fn write_rich(
         &mut self,
         text: &str,
@@ -288,15 +289,21 @@ impl ClipboardWatcher {
         concealed: bool,
     ) -> bool {
         self.replace(concealed, |pasteboard| {
-            representations.iter().all(|rep| {
-                pasteboard.setData_forType(
-                    Some(&NSData::with_bytes(&rep.data)),
-                    &NSString::from_str(&rep.uti),
-                )
-            }) && pasteboard.setString_forType(
+            // Le texte brut d'abord : une Représentation refusée ne doit pas laisser le
+            // presse-papiers vide, on collera au moins le texte.
+            let written = pasteboard.setString_forType(
                 &NSString::from_str(text),
                 &NSString::from_str(PLAIN_TEXT_TYPE),
-            )
+            );
+            for rep in representations {
+                if !pasteboard.setData_forType(
+                    Some(&NSData::with_bytes(&rep.data)),
+                    &NSString::from_str(&rep.uti),
+                ) {
+                    eprintln!("pasty : Représentation {} refusée au collage", rep.uti);
+                }
+            }
+            written
         })
     }
 

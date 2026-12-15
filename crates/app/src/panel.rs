@@ -70,8 +70,14 @@ pub struct PasteNth(pub usize);
 /// (Élément supprimé, presse-papiers refusé).
 pub type Copier = Rc<dyn Fn(ItemId, PasteFormat) -> bool>;
 
-/// Lit les Représentations enrichies d'un Élément (RTF, HTML…), pour son aperçu.
+/// Lit le début des Représentations enrichies d'un Élément (RTF, HTML…), au plus
+/// [`PREVIEW_SOURCE_BYTES`] chacune, pour son aperçu.
 pub type RepresentationsReader = Rc<dyn Fn(ItemId) -> Vec<Representation>>;
+
+/// Octets lus au plus de chaque Représentation pour l'aperçu : assez pour en tirer
+/// [`PREVIEW_CHARS`] caractères, sans lire sur la file principale une image RTF de
+/// plusieurs mégaoctets.
+pub const PREVIEW_SOURCE_BYTES: usize = 512 * 1024;
 
 /// Supprime l'Élément donné de l'Historique, avec ses binaires. Renvoie `false` si la
 /// suppression a échoué : il reste alors affiché.
@@ -456,7 +462,9 @@ impl Panel {
         let Some(item) = self.selected_item() else {
             return;
         };
+        // Un Élément sensible masqué n'est pas lu : rien de lui ne s'affiche.
         if item.kind != ItemKind::RichText
+            || !self.reveal.preview_shows(item)
             || self.rich.as_ref().is_some_and(|(id, _)| *id == item.id)
         {
             return;

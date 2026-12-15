@@ -164,6 +164,11 @@ impl Rtf<'_> {
                     {
                         self.pos += 1;
                     }
+                    // Les données d'une image (`\pict`) ou d'un groupe ignoré peuvent
+                    // peser des mégaoctets : ne rien convertir pour rien.
+                    if self.state.skip {
+                        continue;
+                    }
                     let text: String = self.input[start..self.pos]
                         .iter()
                         .map(|&b| cp1252(b))
@@ -301,6 +306,8 @@ pub fn parse_html(html: &str, max_chars: usize) -> StyledText {
     // Contenu ignoré (script, style…) jusqu'à la balise fermante de ce nom.
     let mut skip_until: Option<String> = None;
     let mut pre = 0usize;
+    // Plus aucun `>` dans la suite : aucun `<` n'ouvre plus de balise.
+    let mut no_more_tags = false;
     let mut rest = html;
     while !rest.is_empty() && out.text.len() < max_bytes {
         if let Some(after) = rest.strip_prefix("<!--") {
@@ -308,7 +315,11 @@ pub fn parse_html(html: &str, max_chars: usize) -> StyledText {
             continue;
         }
         if rest.starts_with('<')
-            && let Some(end) = rest.find('>')
+            && !no_more_tags
+            && let Some(end) = rest.find('>').or_else(|| {
+                no_more_tags = true;
+                None
+            })
         {
             let tag = Tag::parse(&rest[1..end]);
             rest = &rest[end + 1..];
@@ -363,6 +374,7 @@ pub fn parse_html(html: &str, max_chars: usize) -> StyledText {
         // Texte jusqu'à la prochaine balise.
         // Un `<` sans `>` est du texte : la suite commence après lui.
         let end = match rest.strip_prefix('<') {
+            _ if no_more_tags => rest.len(),
             Some(after) => after.find('<').map_or(rest.len(), |i| i + 1),
             None => rest.find('<').unwrap_or(rest.len()),
         };
@@ -487,7 +499,8 @@ fn entity(name: &str) -> Option<char> {
             Some(hex) => u32::from_str_radix(hex, 16).ok()?,
             None => number.parse().ok()?,
         };
-        return char::from_u32(code);
+        // `&#0;` ne doit pas glisser un caractère nul dans l'aperçu.
+        return char::from_u32(code).filter(|&ch| ch != '\0');
     }
     Some(match name {
         "amp" => '&',
@@ -568,6 +581,7 @@ impl Tag {
                 continue;
             };
             let value = value.trim().to_ascii_lowercase();
+            let value = value.trim_end_matches("!important").trim_end();
             match property.trim().to_ascii_lowercase().as_str() {
                 "font-weight" => {
                     style.bold = value == "bold"
@@ -749,5 +763,34 @@ Deuxi\'e8me ligne \u8364 \'80\strike barr\'e9\strike0 }";
         assert_eq!(parse_html("<pre>a  b\n c</pre>d", 100).text, "a  b\n c\nd");
         assert_eq!(parse_html(&"é".repeat(500), 10).text, "é".repeat(10));
         assert_eq!(parse_html("a < b", 100).text, "a < b");
+    }
+
+    #[test]
+    fn a_huge_picture_is_skipped_quickly() {
+        let mut rtf = b"{\\rtf1 {\\pict ".to_vec();
+        rtf.extend(std::iter::repeat_n(b'a', 20_000_000));
+        rtf.extend_from_slice(b"}Texte}");
+        let started = std::time::Instant::now();
+        assert_eq!(parse_rtf(&rtf, 100).text, "Texte");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn many_unclosed_angle_brackets_stay_linear() {
+        let html = "a<".repeat(200_000);
+        let started = std::time::Instant::now();
+        let styled = parse_html(&html, 1_000_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(styled.text.matches('<').count(), 200_000);
+    }
+
+    #[test]
+    fn important_weights_and_null_references() {
+        let styled = parse_html(
+            "<span style=\"font-weight: bold !important\">fort</span>&#0;",
+            100,
+        );
+        assert_eq!(styled.text, "fort&#0;");
+        assert!(styled.spans.iter().any(|(_, style)| style.bold));
     }
 }

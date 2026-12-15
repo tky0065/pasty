@@ -282,15 +282,17 @@ impl History {
         written
     }
 
-    /// Les Représentations enrichies de l'Élément `id`, pour son aperçu.
+    /// Le début des Représentations enrichies de l'Élément `id`, pour son aperçu.
     fn representations(&self, id: ItemId) -> Vec<Representation> {
         let Some(store) = self.store.as_ref() else {
             return Vec::new();
         };
-        store.representations(id).unwrap_or_else(|error| {
-            eprintln!("pasty : Représentations illisibles : {error:#}");
-            Vec::new()
-        })
+        store
+            .representation_heads(id, panel::PREVIEW_SOURCE_BYTES)
+            .unwrap_or_else(|error| {
+                eprintln!("pasty : Représentations illisibles : {error:#}");
+                Vec::new()
+            })
     }
 
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau).
