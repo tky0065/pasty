@@ -8,15 +8,20 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, FontWeight, KeyBinding, PathBuilder, Task, TitlebarOptions,
-    Window, WindowBounds, WindowKind, WindowOptions, actions, canvas, div, point, prelude::*, px,
-    size,
+    App, Bounds, Context, FocusHandle, FontWeight, KeyBinding, Task, TitlebarOptions, Window,
+    WindowBounds, WindowKind, WindowOptions, actions, div, prelude::*, px, size,
 };
 use pasty_platform::{
     accessibility_granted, open_accessibility_settings, request_accessibility, set_launch_at_login,
 };
 
-use crate::{data_dir, i18n::Catalog, panel::keycap, theme::Theme};
+use crate::{
+    controls::{checkbox, secondary_button},
+    data_dir,
+    i18n::Catalog,
+    panel::keycap,
+    theme::Theme,
+};
 
 actions!(welcome, [Start]);
 
@@ -255,23 +260,14 @@ impl Welcome {
                     )
                     .when(!self.granted, |row| {
                         row.child(
-                            div()
-                                .id("open-settings")
-                                .flex_none()
-                                .h(px(28.))
-                                .px(px(12.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .bg(theme.key)
-                                .cursor_pointer()
-                                .hover(|button| button.bg(theme.thumb))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    }),
-                                )
-                                .child(catalog.t("welcome.open_settings").to_owned()),
+                            secondary_button(
+                                "open-settings",
+                                catalog.t("welcome.open_settings").to_owned(),
+                                theme,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                         )
                     }),
             )
@@ -288,37 +284,7 @@ impl Welcome {
     }
 
     fn render_launch_at_login(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let checked = self.launch_at_login;
-        let check_color = theme.preview;
-        let checkbox = div()
-            .mt(px(3.))
-            .size(px(14.))
-            .flex_none()
-            .rounded(px(4.))
-            .map(|checkbox| {
-                if checked {
-                    checkbox.bg(theme.ink).child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                let at = |x: f32, y: f32| {
-                                    point(bounds.origin.x + px(x), bounds.origin.y + px(y))
-                                };
-                                let mut check = PathBuilder::stroke(px(1.5));
-                                check.move_to(at(3.5, 7.));
-                                check.line_to(at(6., 9.5));
-                                check.line_to(at(10.5, 4.5));
-                                if let Ok(path) = check.build() {
-                                    window.paint_path(path, check_color);
-                                }
-                            },
-                        )
-                        .size_full(),
-                    )
-                } else {
-                    checkbox.border_1().border_color(theme.ink_muted)
-                }
-            });
+        let checkbox = checkbox(self.launch_at_login, theme).mt(px(3.));
         div()
             .id("launch-at-login")
             .px(px(24.))
