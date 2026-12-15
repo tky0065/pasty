@@ -9,6 +9,12 @@ use image::{ImageFormat, ImageReader};
 pub enum ItemKind {
     #[default]
     Text,
+    /// Texte accompagné de sa mise en forme (RTF, HTML).
+    RichText,
+    /// Une adresse web seule.
+    Link,
+    /// Une couleur écrite en hexadécimal ou en `rgb()`.
+    Color,
     Image,
     File,
 }
@@ -18,6 +24,9 @@ impl ItemKind {
     pub fn key(self) -> &'static str {
         match self {
             ItemKind::Text => "text",
+            ItemKind::RichText => "rich_text",
+            ItemKind::Link => "link",
+            ItemKind::Color => "color",
             ItemKind::Image => "image",
             ItemKind::File => "file",
         }
@@ -27,10 +36,22 @@ impl ItemKind {
     /// comme du texte, qui se colle toujours.
     pub fn from_key(key: &str) -> ItemKind {
         match key {
+            "rich_text" => ItemKind::RichText,
+            "link" => ItemKind::Link,
+            "color" => ItemKind::Color,
             "image" => ItemKind::Image,
             "file" => ItemKind::File,
             _ => ItemKind::Text,
         }
+    }
+
+    /// Vrai pour un Élément fait de texte (brut, enrichi, lien, couleur) : il se colle
+    /// et se cherche par son texte.
+    pub fn is_text(self) -> bool {
+        matches!(
+            self,
+            ItemKind::Text | ItemKind::RichText | ItemKind::Link | ItemKind::Color
+        )
     }
 }
 
@@ -124,7 +145,7 @@ mod tests {
         for kind in [ItemKind::Text, ItemKind::Image, ItemKind::File] {
             assert_eq!(ItemKind::from_key(kind.key()), kind);
         }
-        assert_eq!(ItemKind::from_key("color"), ItemKind::Text);
+        assert_eq!(ItemKind::from_key("hologramme"), ItemKind::Text);
     }
 
     #[test]
