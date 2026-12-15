@@ -66,7 +66,7 @@ pub fn classify(has_files: bool, has_image: bool, text: Option<&str>) -> Option<
 
 /// Vrai pour une adresse web seule (sans espace), comme celle qu'un navigateur joint à
 /// une image copiée.
-fn is_web_address(text: &str) -> bool {
+pub fn is_web_address(text: &str) -> bool {
     let text = text.trim();
     (text.starts_with("https://") || text.starts_with("http://"))
         && !text.chars().any(char::is_whitespace)

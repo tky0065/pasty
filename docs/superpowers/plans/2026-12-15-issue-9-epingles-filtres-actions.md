@@ -1,0 +1,46 @@
+# Issue #9 — Épingles, Filtres par type et Menu d'actions ⌘K
+
+> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax.
+
+**Goal :** ⌘P épingle ou désépingle l'Élément sélectionné ; les Épingles restent en tête et échappent à la Rétention. Sous le champ de recherche, des pastilles de Filtres (Tout · Texte · Liens · Images · Fichiers · Épingles) restreignent la liste, en combinaison avec la recherche. ⌘K ouvre le Menu d'actions de l'Élément sélectionné : Coller, Coller sans mise en forme, Épingler, Supprimer.
+
+**Spec :** https://github.com/tky0065/pasty/issues/9 (ready-for-agent, autopilot : vaut spécification approuvée), `docs/specs/2026-12-14-pasty-v1.md` (Panneau, Raccourcis, scénario 8), `DESIGN.md` (« Surfaces à venir »), `GLOSSARY.md` (Épingle, Filtre, Menu d'actions).
+
+**Base :** origin/main a88e9e6 (contient #14 Éléments sensibles, #7 images et fichiers, #5 recherche). Branche `issue-9`, worktree `.claude/worktrees/issue-9`. Pas de fusion dans main : l'orchestrateur intègre en série.
+
+## Décisions (autopilot, choix de l'implémenteur)
+
+1. **Aucun changement de schéma.** La colonne `items.pinned_at` existe depuis la version 3 (prévue pour #9) et la Rétention l'exempte déjà. `SCHEMA_VERSION` reste 5 (pas de conflit de numéro avec #6).
+2. **Modèle :** `Item::pinned: bool`. `Store::set_pinned(id, pinned, now)` ; réépingler garde la date de la première Épingle ; une recopie ou un collage ne retire pas l'Épingle. `Store::recent` lit d'abord les Épingles (`ORDER BY pinned_at IS NULL, last_copied_at DESC`) : elles sont toujours chargées, même au-delà des 1 000 Éléments du Panneau.
+3. **Filtres (`core::filter`) :** `Filter::{All, Text, Links, Images, Files, Pinned}`, `matches`, `next`/`previous` (⇥/⇧⇥, circulaires), `listed(items, filter)` = indices filtrés, Épingles en tête puis du plus récent au plus ancien. Un lien est un Élément texte fait d'une seule adresse `http(s)://` (même règle que `kind::is_web_address`) ; « Texte » exclut les liens. **Un Élément sensible n'est jamais un lien** : `is_link` passe par `Item::searchable_text`, le Filtre ne révèle rien de son contenu. Quand #6 apportera `ItemType::Link`, `Filter::Links` pourra s'y brancher.
+4. **Filtre + recherche :** le Filtre choisit les candidats (`listed`), la recherche les classe (`Query::rank_among`) ; une frappe qui prolonge la requête reclasse les résultats précédents, déjà filtrés. Changer de Filtre recalcule tout et remet la sélection en tête. Pendant une recherche, l'ordre reste celui de la pertinence (les Épingles n'y sont pas forcées en tête).
+5. **Liste :** sans recherche, un en-tête « Épingles » ouvre la liste au-dessus des jours ; chaque ligne épinglée porte à droite un glyphe de punaise dessiné (SVG authored, 12 pt, encre atténuée, `marker-ink` sur le surligneur). ⌘P déplace l'Élément et la sélection le suit à sa nouvelle place, sans remonter la liste.
+6. **Menu d'actions :** `action_menu.rs` (`MenuAction`, `actions_for`, `ActionMenu`). Coller, Coller sans mise en forme (absent pour une image copiée sans texte), Épingler/Désépingler, Supprimer ; libellés « Copier… » sans la permission Accessibilité. Ouvert par ⌘K, refermé par ⌘K, Échap ou un clic à côté ; ↑ ↓ choisissent, ⏎ exécute, le survol choisit, le clic exécute. Tant qu'il est ouvert, il a le focus : la frappe ne va pas au champ, Espace n'agrandit pas, ⇥ ne change pas de Filtre. « Ajouter à la collection… » viendra avec #10.
+7. **Coller sans mise en forme :** `PasteContent::plain_text` (texte, chemins des fichiers un par ligne, texte d'une image) ; ⇧⏎ aussi, comme le prévoit la spec des raccourcis. Un Élément sensible collé en texte brut reste marqué confidentiel. Le texte enrichi (#6) se branchera là.
+8. **Barre d'aide :** `⌘K Actions` remplace `⌘⌫ Supprimer` (qui reste actif et figure dans le menu) pour tenir dans 720 pt.
+
+## Brief de design (impeccable shape, monde établi par DESIGN.md)
+
+Exécution sans interlocuteur (sous-agent en autopilot, aucun outil de question) : la direction de `DESIGN.md` (« Surfaces à venir ») et la fiche `.impeccable/surfaces/crates-app-src-panel-rs.md` sont reprises telles quelles.
+
+- **Job :** restreindre la liste d'un geste (clic ou ⇥), garder un Élément sous la main (⌘P), agir sur l'Élément sans retenir les raccourcis (⌘K). Mode Operate.
+- **Filtres :** bande de 32 pt sous le champ, sur le papier du cadre, filet dessous. Pastilles de 20 pt, rayon 4, 12 pt ; actif = encre pleine semi-grasse sur `key` ; inactif = encre atténuée, survol `hover`. À droite, `⇥ Filtre suivant` en 11 pt atténué. Jamais de surligneur (One Marker Rule).
+- **Épingle :** en-tête « Épingles » du même style que les jours ; glyphe de punaise monochrome dessiné (pas d'emoji).
+- **Menu d'actions :** posé en bas à droite au-dessus de la barre d'aide, 264 pt, papier de la liste, filet de 1 px et rayon 6, aucune ombre (Flat Page Rule) ; lignes de 32 pt, l'action que ⏎ exécutera sous le surligneur, raccourcis à droite en keycaps.
+- **États vides :** « Aucune Épingle » (indice ⌘P) et « Rien de ce type » (indice ⇥) ; recherche filtrée sans résultat : « Aucun résultat ».
+
+## Tasks
+
+### Task 1 : core — `Item::pinned`, `filter.rs`
+- [x] Tests : chaque Filtre garde son type, lien seul, Élément sensible jamais lien, Épingles en tête puis récence, Filtre combiné à la recherche, cycle ⇥/⇧⇥.
+
+### Task 2 : store — `set_pinned`, ordre de `recent`, `plain_text`
+- [x] Tests : Élément de six mois épinglé en tête, épargné par la Rétention et « Effacer l'historique », supprimé une fois désépinglé ; date de première Épingle gardée ; Élément inconnu ; plain_text des trois types.
+
+### Task 3 : app — Panneau, Menu d'actions, catalogues
+- [x] Tests : en-tête des Épingles, menu (actions selon le type, bornes, libellés), aire d'aperçu.
+- [x] `panel.rs`, `action_menu.rs`, `history.rs`, `main.rs` (`Pinner`, copie en texte brut), `locales/{fr,en}.toml`.
+
+### Task 4 : vérification et revue
+- [ ] Contrôles cargo, captures des Filtres et du Menu d'actions (clair et sombre si possible).
+- [ ] Revue par un autre modèle, corrections.

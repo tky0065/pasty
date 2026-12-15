@@ -90,6 +90,8 @@ pub struct Item {
     /// Élément sensible : signalé confidentiel par macOS ou l'app source (ADR 0004).
     /// Masqué dans le Panneau, exclu de la recherche, Rétention de 24 h.
     pub sensitive: bool,
+    /// Épingle : l'Élément reste en tête du Panneau et échappe à la Rétention.
+    pub pinned: bool,
 }
 
 impl Item {
@@ -193,6 +195,7 @@ mod tests {
             last_copied_at: Timestamp(2_000),
             uses,
             sensitive: false,
+            pinned: false,
         }
     }
 

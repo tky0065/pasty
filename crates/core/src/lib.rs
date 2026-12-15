@@ -1,6 +1,7 @@
 //! Modèle et règles de pasty. Rust pur : ne dépend ni de GPUI ni de macOS (ADR 0001).
 
 pub mod day;
+pub mod filter;
 pub mod item;
 pub mod kind;
 pub mod language;
@@ -9,6 +10,7 @@ pub mod search;
 pub mod size;
 
 pub use day::{DayBucket, DayGroup, day_bucket, group_by_day};
+pub use filter::{Filter, is_link, listed};
 pub use item::{
     AppSource, CONCEALED_MARKER, ImageFiles, Item, ItemId, SENSITIVE_MARKERS, Timestamp,
     fingerprint, fingerprint_bytes, is_capturable, is_sensitive_marker, join_paths,

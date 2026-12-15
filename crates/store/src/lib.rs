@@ -68,6 +68,19 @@ pub enum PasteContent {
     },
 }
 
+impl PasteContent {
+    /// Le texte brut à coller « sans mise en forme » : le texte, les chemins des
+    /// fichiers (un par ligne), ou le texte copié avec une image. `None` pour une image
+    /// copiée sans texte : il n'y a rien à coller en texte.
+    pub fn plain_text(&self) -> Option<String> {
+        match self {
+            PasteContent::Text(text) => Some(text.clone()),
+            PasteContent::Files(paths) => Some(join_paths(paths)),
+            PasteContent::Image { text, .. } => (!text.is_empty()).then(|| text.clone()),
+        }
+    }
+}
+
 /// Résultat d'une Capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Captured {
@@ -263,8 +276,8 @@ impl Store {
         Ok(Some(captured))
     }
 
-    /// Les `limit` Éléments les plus récemment copiés, du plus récent au plus ancien,
-    /// avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
+    /// Les Épingles puis les Éléments les plus récemment copiés, `limit` en tout, du
+    /// plus récent au plus ancien dans chaque groupe, avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
     /// pas besoin de tout lire pour s'ouvrir vite.
     pub fn recent(&self, limit: usize, max_chars: usize) -> Result<Vec<Item>> {
         // Les chemins d'un Élément fichier sont lus en entier : un chemin coupé ne
@@ -274,29 +287,29 @@ impl Store {
                     CASE WHEN items.kind = 'file' THEN items.text
                          ELSE substr(items.text, 1, ?2) END,
                     items.byte_size, app_bundle_id, app_name, first_copied_at,
-                    last_copied_at, uses, items.kind, sensitive,
+                    last_copied_at, uses, items.kind, sensitive, items.pinned_at IS NOT NULL,
                     c.id, c.byte_size, c.width, c.height, t.id
              FROM items
              LEFT JOIN item_binaries c
                     ON c.item_id = items.id AND c.role = 'content' AND items.kind = 'image'
              LEFT JOIN item_binaries t
                     ON t.item_id = items.id AND t.role = 'thumbnail'
-             ORDER BY last_copied_at DESC, items.id DESC LIMIT ?1",
+             ORDER BY items.pinned_at IS NULL, last_copied_at DESC, items.id DESC LIMIT ?1",
         )?;
         let dir = self.binaries_dir.as_deref();
         let items = stmt
             .query_map(params![limit as i64, max_chars as i64], |row| {
                 let mut item = read_item(row)?;
-                let content: Option<i64> = row.get(10)?;
+                let content: Option<i64> = row.get(11)?;
                 if let (Some(dir), Some(content)) = (dir, content) {
                     item.image = Some(ImageFiles {
                         content: binary_path(dir, content),
-                        byte_size: row.get::<_, i64>(11)?.max(0) as u64,
+                        byte_size: row.get::<_, i64>(12)?.max(0) as u64,
                         thumbnail: row
-                            .get::<_, Option<i64>>(14)?
+                            .get::<_, Option<i64>>(15)?
                             .map(|id| binary_path(dir, id)),
-                        width: row.get::<_, Option<u32>>(12)?.unwrap_or(0),
-                        height: row.get::<_, Option<u32>>(13)?.unwrap_or(0),
+                        width: row.get::<_, Option<u32>>(13)?.unwrap_or(0),
+                        height: row.get::<_, Option<u32>>(14)?.unwrap_or(0),
                     });
                 }
                 Ok(item)
@@ -561,6 +574,18 @@ impl Store {
         self.delete_items(&doomed)
     }
 
+    /// Épingle (`pinned`) ou désépingle l'Élément `id` (⌘P dans le Panneau) : épinglé,
+    /// il reste en tête et échappe à la Rétention. Réépingler garde la date de la
+    /// première Épingle. Renvoie `false` s'il n'existait plus.
+    pub fn set_pinned(&mut self, id: ItemId, pinned: bool, now: Timestamp) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE items SET pinned_at = CASE WHEN ?2 THEN COALESCE(pinned_at, ?3) END
+             WHERE id = ?1",
+            params![id.0, pinned, now.0],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau). Renvoie `false`
     /// s'il n'existait plus.
     pub fn delete_item(&mut self, id: ItemId) -> Result<bool> {
@@ -803,7 +828,7 @@ fn find_image(tx: &Transaction<'_>, dir: &Path, print: i64, bytes: &[u8]) -> Res
     ))?;
     let candidates = stmt
         .query_map(params![print, bytes.len() as i64], |row| {
-            Ok((read_item(row)?, row.get::<_, i64>(10)?))
+            Ok((read_item(row)?, row.get::<_, i64>(11)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (item, binary) in candidates {
@@ -886,9 +911,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 }
 
 const ITEM_COLUMNS: &str = "id, text, byte_size, app_bundle_id, app_name, first_copied_at, \
-     last_copied_at, uses, kind, sensitive";
+     last_copied_at, uses, kind, sensitive, pinned_at IS NOT NULL";
 const ITEM_COLUMNS_QUALIFIED: &str = "items.id, items.text, items.byte_size, app_bundle_id, \
-     app_name, first_copied_at, last_copied_at, uses, items.kind, sensitive";
+     app_name, first_copied_at, last_copied_at, uses, items.kind, sensitive, \
+     items.pinned_at IS NOT NULL";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let bundle_id: Option<String> = row.get(3)?;
@@ -904,6 +930,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         last_copied_at: Timestamp(row.get(6)?),
         uses: row.get(7)?,
         sensitive: row.get(9)?,
+        pinned: row.get(10)?,
     })
 }
 
@@ -1330,6 +1357,73 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_item_comes_first_and_survives_the_retention() {
+        // ⌘P sur un Élément de six mois : il passe en tête et la Rétention l'épargne ;
+        // désépinglé, il redevient un Élément ordinaire.
+        let mut store = Store::open_in_memory().unwrap();
+        let old = capture(&mut store, "six mois", 180);
+        capture(&mut store, "récent", 1);
+        capture(&mut store, "aujourd'hui", 0);
+        assert!(store.set_pinned(old, true, NOW).unwrap());
+        let items = store.recent(100, 100).unwrap();
+        assert_eq!(items[0].text, "six mois");
+        assert!(items[0].pinned);
+        assert!(!items[1].pinned);
+        assert_eq!(texts(&store), ["six mois", "aujourd'hui", "récent"]);
+
+        assert_eq!(store.apply_retention(NOW).unwrap(), 0);
+        assert_eq!(store.clear_history().unwrap(), 2);
+        assert_eq!(texts(&store), ["six mois"]);
+
+        assert!(store.set_pinned(old, false, NOW).unwrap());
+        assert!(!store.recent(1, 10).unwrap()[0].pinned);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert!(texts(&store).is_empty());
+    }
+
+    #[test]
+    fn pinning_keeps_the_first_pin_date_and_needs_a_known_item() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = capture(&mut store, "a", 0);
+        let pinned_at = |store: &Store| -> Option<i64> {
+            store
+                .conn
+                .query_row("SELECT pinned_at FROM items WHERE id = ?1", [id.0], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        store.set_pinned(id, true, Timestamp(5)).unwrap();
+        store.set_pinned(id, true, Timestamp(9)).unwrap();
+        assert_eq!(pinned_at(&store), Some(5));
+        assert!(!store.set_pinned(ItemId(999), true, NOW).unwrap());
+        // Une recopie ou un collage ne retire pas l'Épingle.
+        store.capture_text("a", None, NOW).unwrap();
+        store.use_for_paste(id, NOW).unwrap();
+        assert!(store.recent(1, 10).unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn plain_text_is_the_text_the_paths_or_the_image_address() {
+        assert_eq!(
+            PasteContent::Text("a\nb".into()).plain_text().as_deref(),
+            Some("a\nb")
+        );
+        let files = PasteContent::Files(vec!["/a b.pdf".into(), "/c.txt".into()]);
+        assert_eq!(files.plain_text().as_deref(), Some("/a b.pdf\n/c.txt"));
+        let image = |text: &str| PasteContent::Image {
+            path: "/tmp/1.bin".into(),
+            uti: PNG_TYPE.into(),
+            text: text.into(),
+        };
+        assert_eq!(image("").plain_text(), None);
+        assert_eq!(
+            image("https://a.fr/i.png").plain_text().as_deref(),
+            Some("https://a.fr/i.png")
+        );
+    }
+
+    #[test]
     fn an_item_older_than_a_month_is_deleted_with_its_binary() {
         // Scénario 8.
         let dir = tempfile::tempdir().unwrap();
@@ -1345,7 +1439,7 @@ mod tests {
         assert_eq!(store.binary_paths(old).unwrap(), vec![old_file.clone()]);
 
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
-        assert_eq!(texts(&store), ["récent", "épinglé"]);
+        assert_eq!(texts(&store), ["épinglé", "récent"]);
         assert!(!old_file.exists());
         assert!(store.binary_paths(old).unwrap().is_empty());
         assert!(pinned_file.exists());
@@ -1394,7 +1488,7 @@ mod tests {
         pin(&store, pinned);
         put_in_collection(&store, collected);
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
-        assert_eq!(texts(&store), ["k", "p"]);
+        assert_eq!(texts(&store), ["p", "k"]);
     }
 
     #[test]
@@ -1909,7 +2003,7 @@ mod tests {
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
         assert_eq!(
             texts(&store),
-            ["secret récent", "secret épinglé", "ordinaire"]
+            ["secret épinglé", "secret récent", "ordinaire"]
         );
     }
 

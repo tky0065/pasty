@@ -6,7 +6,9 @@
 //! filtre l'Historique par recherche floue ([`pasty_core::Query`]) et surligne les
 //! correspondances. Celle du bas rappelle les raccourcis.
 //! ⏎ ou ⌘1…⌘9 collent un Élément dans l'app qui était au premier plan
-//! ([`Panel::paste`]) ; ⌘⌫ supprime l'Élément sélectionné.
+//! ([`Panel::paste`]) ; ⌘⌫ supprime l'Élément sélectionné, ⌘P l'épingle.
+//! Sous le champ, les Filtres ([`Filter`]) restreignent la liste (clic, ⇥ ou ⇧⇥) ; ils se
+//! combinent avec la recherche. ⌘K ouvre le Menu d'actions de l'Élément sélectionné.
 //! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
 //! maintient pas ⌥ ([`Reveal`]) ; la recherche ne lit jamais son texte.
 
@@ -23,16 +25,17 @@ use std::{
 use chrono::NaiveDate;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle,
-    Image, ImageFormat, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset,
-    ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent, ObjectFit, Resource,
-    RetainAllImageCache, SharedString, StyledText, Subscription, Window, WindowBounds,
-    WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px,
-    size,
+    Hsla, Image, ImageFormat, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset,
+    ListState, Modifiers, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, ObjectFit,
+    Resource, RetainAllImageCache, Rgba, SharedString, StyledText, Subscription, Window,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list,
+    prelude::*, px, size,
 };
-use pasty_core::{ImageFiles, Index, Item, ItemId, ItemKind, Query};
+use pasty_core::{Filter, ImageFiles, Index, Item, ItemId, ItemKind, Query, listed};
 use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
 
 use crate::{
+    action_menu::{ActionMenu, MenuAction, has_plain_text},
     format,
     history::{Reveal, Row, Rows, Selection},
     i18n::Catalog,
@@ -49,7 +52,12 @@ actions!(
         SelectPrevious,
         Paste,
         DeleteSelected,
-        ToggleEnlarged
+        ToggleEnlarged,
+        PastePlain,
+        TogglePin,
+        ToggleActions,
+        NextFilter,
+        PreviousFilter
     ]
 );
 
@@ -58,9 +66,14 @@ actions!(
 #[action(namespace = panel, no_json)]
 pub struct PasteNth(pub usize);
 
-/// Remet l'Élément donné dans le presse-papiers (texte complet) et compte l'Utilisation.
-/// Renvoie `false` si c'est impossible (Élément supprimé, presse-papiers refusé).
-pub type Copier = Rc<dyn Fn(ItemId) -> bool>;
+/// Remet l'Élément donné dans le presse-papiers (texte complet, ou seulement son texte
+/// brut si le second argument est vrai) et compte l'Utilisation. Renvoie `false` si
+/// c'est impossible (Élément supprimé, rien en texte brut, presse-papiers refusé).
+pub type Copier = Rc<dyn Fn(ItemId, bool) -> bool>;
+
+/// Épingle (second argument vrai) ou désépingle l'Élément donné. Renvoie `false` si
+/// l'enregistrement a échoué : l'Élément reste alors comme il était.
+pub type Pinner = Rc<dyn Fn(ItemId, bool) -> bool>;
 
 /// Supprime l'Élément donné de l'Historique, avec ses binaires. Renvoie `false` si la
 /// suppression a échoué : il reste alors affiché.
@@ -84,6 +97,14 @@ const KEY_CONTEXT: &str = "Panel";
 
 /// Mesures, sur une grille de 4 pt.
 const BAR_HEIGHT: f32 = 44.;
+/// Bande des Filtres, sous le champ de recherche, et hauteur d'une pastille.
+const FILTER_HEIGHT: f32 = 32.;
+const CHIP_HEIGHT: f32 = 20.;
+/// Largeur du Menu d'actions, et son écart aux bords du Panneau.
+const MENU_WIDTH: f32 = 264.;
+const MENU_INSET: f32 = 8.;
+/// Glyphe d'Épingle, à droite d'une ligne épinglée.
+const PIN_SIZE: f32 = 12.;
 const HELP_HEIGHT: f32 = 28.;
 const LIST_WIDTH: f32 = 300.;
 const ROW_HEIGHT: f32 = 32.;
@@ -131,6 +152,7 @@ pub struct Panel {
     previous_app: Option<PreviousApp>,
     copier: Copier,
     deleter: Deleter,
+    pinner: Pinner,
     /// Permission Accessibilité à l'ouverture : ⏎ colle, ou copie seulement.
     paste_allowed: bool,
     /// Vrai pendant l'aperçu agrandi (Espace).
@@ -140,6 +162,14 @@ pub struct Panel {
     focus: FocusHandle,
     /// Recherche en cours ; vide, tout l'Historique est affiché par jour.
     query: Query,
+    /// Filtre choisi : il restreint la liste, avec ou sans recherche.
+    filter: Filter,
+    /// Menu d'actions ouvert (⌘K), et son focus : tant qu'il est ouvert, ↑ ↓ ⏎ Échap
+    /// le pilotent et la frappe ne va plus au champ de recherche.
+    menu: Option<ActionMenu>,
+    menu_focus: FocusHandle,
+    /// Glyphe d'Épingle, par couleur (dessiné une fois par apparence).
+    pin_glyphs: RefCell<HashMap<u32, Arc<Image>>>,
     /// Textes préparés pour la recherche : construits en arrière-plan à l'ouverture, ou
     /// à la première frappe s'ils ne sont pas encore prêts.
     index: Option<Index>,
@@ -175,6 +205,11 @@ impl Panel {
             KeyBinding::new("enter", Paste, Some(KEY_CONTEXT)),
             KeyBinding::new("cmd-backspace", DeleteSelected, Some(KEY_CONTEXT)),
             KeyBinding::new("space", ToggleEnlarged, Some(KEY_CONTEXT)),
+            KeyBinding::new("shift-enter", PastePlain, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-p", TogglePin, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-k", ToggleActions, Some(KEY_CONTEXT)),
+            KeyBinding::new("tab", NextFilter, Some(KEY_CONTEXT)),
+            KeyBinding::new("shift-tab", PreviousFilter, Some(KEY_CONTEXT)),
         ]);
         const DIGITS: [&str; 9] = [
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
@@ -211,13 +246,14 @@ impl Panel {
 
     /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus et
     /// où coller ; `copier` remet un Élément dans le presse-papiers, `deleter` le
-    /// supprime de l'Historique.
+    /// supprime de l'Historique, `pinner` l'épingle ou le désépingle.
     pub fn new(
         content: PanelContent,
         catalog: Rc<Catalog>,
         previous_app: Option<PreviousApp>,
         copier: Copier,
         deleter: Deleter,
+        pinner: Pinner,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Panel {
@@ -265,7 +301,8 @@ impl Panel {
                 .ok();
         })
         .detach();
-        let rows = Rows::by_day(&content.items, content.today);
+        let visible = listed(&content.items, Filter::All);
+        let rows = Rows::by_day(&content.items, &visible, content.today);
         let list = ListState::new(rows.rows.len(), ListAlignment::Top, px(200.));
         // Le repère de défilement est dessiné par le Panneau : le redessiner à chaque
         // défilement de la liste.
@@ -278,6 +315,7 @@ impl Panel {
             previous_app,
             copier,
             deleter,
+            pinner,
             paste_allowed: accessibility_granted(),
             enlarged: false,
             images: RetainAllImageCache::new(cx),
@@ -286,9 +324,13 @@ impl Panel {
             file_sizes: RefCell::default(),
             selection: Selection::new(content.items.len()),
             query: Query::new(""),
+            filter: Filter::All,
+            menu: None,
+            menu_focus: cx.focus_handle(),
+            pin_glyphs: RefCell::default(),
             index: None,
             deletions: 0,
-            visible: (0..content.items.len()).collect(),
+            visible,
             reveal: Reveal::default(),
             content,
             rows,
@@ -313,23 +355,23 @@ impl Panel {
         cx.notify();
     }
 
-    /// Recalcule la liste affichée, parmi `candidates` si elles sont données, et place
+    /// Recalcule la liste affichée, parmi `candidates` si elles sont données (elles
+    /// passent déjà le Filtre), et place
     /// la sélection à la place `selected`. Avec `keep_scroll`, la liste reste où elle
     /// était (après une suppression) au lieu de remonter en tête.
     fn refresh(&mut self, selected: usize, candidates: Option<Vec<usize>>, keep_scroll: bool) {
         let scroll = keep_scroll.then(|| self.list.logical_scroll_top());
         let items = &self.content.items;
         if self.query.is_empty() {
-            self.visible = (0..items.len()).collect();
-            self.rows = Rows::by_day(items, self.content.today);
+            self.visible = listed(items, self.filter);
+            self.rows = Rows::by_day(items, &self.visible, self.content.today);
         } else {
             let index = self
                 .index
                 .get_or_insert_with(|| Index::new(items.iter().map(searchable)));
-            self.visible = match candidates {
-                Some(candidates) => self.query.rank_among(index, candidates),
-                None => self.query.rank(index),
-            };
+            // Le Filtre choisit les candidats, la recherche les classe.
+            let candidates = candidates.unwrap_or_else(|| listed(items, self.filter));
+            self.visible = self.query.rank_among(index, candidates);
             self.rows = Rows::ranked(self.visible.len());
         }
         self.list.reset(self.rows.rows.len());
@@ -358,17 +400,27 @@ impl Panel {
     }
 
     /// Colle l'Élément d'indice `index` de l'Historique : point d'entrée unique du
-    /// collage (⏎ et ⌘1…⌘9).
+    /// collage (⏎, ⇧⏎, ⌘1…⌘9 et le Menu d'actions). Avec `plain`, seule sa
+    /// Représentation texte brut est collée.
     ///
     /// L'Élément est remis dans le presse-papiers, le Panneau se ferme et l'app
     /// précédente revient au premier plan. Avec la permission Accessibilité, pasty y
     /// simule ⌘V ; sans elle, une mention invite à appuyer sur ⌘V. Sans app précédente,
     /// l'Élément est seulement copié.
-    pub fn paste(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn paste(
+        &mut self,
+        index: usize,
+        plain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(item) = self.content.items.get(index) else {
             return;
         };
-        if !(self.copier)(item.id) {
+        if plain && !has_plain_text(item) {
+            return;
+        }
+        if !(self.copier)(item.id, plain) {
             return;
         }
         let closing = window.window_handle().window_id();
@@ -384,20 +436,123 @@ impl Panel {
         }
     }
 
+    /// ⏎ colle l'Élément sélectionné, ou exécute l'action choisie du Menu d'actions.
     fn paste_selected(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.menu {
+            if let Some(action) = menu.selected() {
+                self.run_action(action, window, cx);
+            }
+            return;
+        }
+        self.paste_selection(false, window, cx);
+    }
+
+    /// ⇧⏎ : colle l'Élément sélectionné sans mise en forme.
+    fn paste_plain(&mut self, _: &PastePlain, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_selection(true, window, cx);
+    }
+
+    fn paste_selection(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(&index) = self.selection.index().and_then(|at| self.visible.get(at)) {
-            self.paste(index, window, cx);
+            self.paste(index, plain, window, cx);
         }
     }
 
     fn paste_nth(&mut self, action: &PasteNth, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(&index) = nth_visible(&self.visible, action.0) {
-            self.paste(index, window, cx);
+            self.paste(index, false, window, cx);
+        }
+    }
+
+    /// ⌘K ouvre le Menu d'actions de l'Élément sélectionné, ou le referme.
+    fn toggle_actions(&mut self, _: &ToggleActions, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            self.close_menu(window, cx);
+            return;
+        }
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        self.menu = Some(ActionMenu::new(item));
+        window.focus(&self.menu_focus, cx);
+        cx.notify();
+    }
+
+    /// Referme le Menu d'actions et rend le focus au champ (ou au Panneau pendant
+    /// l'aperçu agrandi).
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.set_enlarged(self.enlarged, window, cx);
+        }
+    }
+
+    /// Exécute une action du Menu d'actions sur l'Élément sélectionné.
+    fn run_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        match action {
+            MenuAction::Paste => self.paste_selection(false, window, cx),
+            MenuAction::PastePlain => self.paste_selection(true, window, cx),
+            MenuAction::TogglePin => self.toggle_pin(&TogglePin, window, cx),
+            MenuAction::Delete => self.delete_selected(&DeleteSelected, window, cx),
+        }
+    }
+
+    /// ⌘P : épingle l'Élément sélectionné, ou le désépingle. La sélection le suit à sa
+    /// nouvelle place (en tête, ou parmi les récents).
+    fn toggle_pin(&mut self, _: &TogglePin, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.selection.index() else {
+            return;
+        };
+        let index = self.visible[at];
+        let item = &mut self.content.items[index];
+        let pinned = !item.pinned;
+        if !(self.pinner)(item.id, pinned) {
+            return;
+        }
+        item.pinned = pinned;
+        let before = self.preview_image();
+        self.refresh(at, None, true);
+        if let Some(place) = self.visible.iter().position(|&shown| shown == index) {
+            self.selection.select(place);
+            self.reveal_selection(cx);
+        }
+        self.forget_image(before, window, cx);
+        if self.enlarged && self.selected_item().is_none() {
+            self.set_enlarged(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Choisit un Filtre ; la liste est recalculée, la sélection revient en tête.
+    fn set_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        if filter == self.filter || self.enlarged {
+            return;
+        }
+        self.close_menu(window, cx);
+        let before = self.preview_image();
+        self.filter = filter;
+        self.refresh(0, None, false);
+        self.forget_image(before, window, cx);
+        cx.notify();
+    }
+
+    /// ⇥ : Filtre suivant.
+    fn next_filter(&mut self, _: &NextFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_none() {
+            self.set_filter(self.filter.next(), window, cx);
+        }
+    }
+
+    /// ⇧⇥ : Filtre précédent.
+    fn previous_filter(&mut self, _: &PreviousFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_none() {
+            self.set_filter(self.filter.previous(), window, cx);
         }
     }
 
     /// ⌘⌫ : supprime l'Élément sélectionné ; la sélection passe au suivant.
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
             return;
         };
@@ -419,9 +574,12 @@ impl Panel {
         cx.notify();
     }
 
-    /// Échap réduit d'abord l'aperçu agrandi, puis ferme le Panneau.
+    /// Échap referme d'abord le Menu d'actions, puis réduit l'aperçu agrandi, puis ferme
+    /// le Panneau.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.enlarged {
+        if self.menu.is_some() {
+            self.close_menu(window, cx);
+        } else if self.enlarged {
             self.set_enlarged(false, window, cx);
         } else {
             self.close(window, cx);
@@ -431,6 +589,9 @@ impl Panel {
     /// Espace ouvre ou ferme l'aperçu agrandi de l'Élément sélectionné. Pendant une
     /// recherche, il tape une espace dans le champ.
     fn toggle_enlarged(&mut self, _: &ToggleEnlarged, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
         if !self.enlarged && self.typing(cx) {
             cx.propagate();
             return;
@@ -459,6 +620,11 @@ impl Panel {
     }
 
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.as_mut() {
+            menu.next();
+            cx.notify();
+            return;
+        }
         let before = self.preview_image();
         self.selection.next();
         self.forget_image(before, window, cx);
@@ -466,6 +632,11 @@ impl Panel {
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.as_mut() {
+            menu.previous();
+            cx.notify();
+            return;
+        }
         let before = self.preview_image();
         self.selection.previous();
         self.forget_image(before, window, cx);
@@ -473,6 +644,7 @@ impl Panel {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
         let before = self.preview_image();
         self.selection.select(index);
         self.forget_image(before, window, cx);
@@ -585,6 +757,7 @@ impl Panel {
                 format::day_header(bucket, self.content.today, &self.catalog),
             ),
             Row::Results(count) => header(row, format::results(count, &self.catalog)),
+            Row::Pinned => header(row, self.catalog.t("panel.pinned").to_owned()),
             Row::Item(at) => {
                 let index = self.visible[at];
                 let item = &self.content.items[index];
@@ -638,7 +811,15 @@ impl Panel {
                                     .truncate()
                                     .text_size(px(13.))
                                     .child(label),
-                            ),
+                            )
+                            .when(item.pinned, |row| {
+                                let color = if selected {
+                                    theme.marker_ink
+                                } else {
+                                    theme.ink_muted
+                                };
+                                row.child(img(self.pin_glyph(color)).size(px(PIN_SIZE)).flex_none())
+                            }),
                     )
                     .into_any_element()
             }
@@ -1008,6 +1189,150 @@ impl Panel {
         }
     }
 
+    /// Glyphe d'Épingle dans la couleur `color`, dessiné une fois par couleur.
+    fn pin_glyph(&self, color: Hsla) -> Arc<Image> {
+        let rgba = Rgba::from(color);
+        let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+        let hex = (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b);
+        self.pin_glyphs
+            .borrow_mut()
+            .entry(hex)
+            .or_insert_with(|| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    pin_svg(hex).into_bytes(),
+                ))
+            })
+            .clone()
+    }
+
+    /// Bande des Filtres, sous le champ : une pastille par Filtre, l'actif en semi-gras
+    /// sur fond de touche (jamais le surligneur), et le rappel de ⇥ à droite.
+    fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .h(px(FILTER_HEIGHT))
+            .px(px(12.))
+            .pb(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(theme.rule)
+            .text_size(px(12.))
+            .children(Filter::ALL.iter().enumerate().map(|(at, &filter)| {
+                let active = filter == self.filter;
+                div()
+                    .id(("filter", at))
+                    .h(px(CHIP_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .map(|chip| {
+                        if active {
+                            chip.bg(theme.key)
+                                .text_color(theme.ink)
+                                .font_weight(FontWeight::SEMIBOLD)
+                        } else {
+                            chip.text_color(theme.ink_muted)
+                                .hover(|chip| chip.bg(theme.hover).text_color(theme.ink))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_filter(filter, window, cx);
+                    }))
+                    .child(
+                        self.catalog
+                            .t(&format!("filter.{}", filter.key()))
+                            .to_owned(),
+                    )
+            }))
+            .child(
+                div()
+                    .ml_auto()
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme.ink_muted)
+                    .child(keycap("⇥", theme))
+                    .child(self.catalog.t("filter.cycle").to_owned()),
+            )
+    }
+
+    /// Menu d'actions : lignes de 32 pt comme celles de la liste, l'action que ⏎
+    /// exécutera sous le surligneur, raccourcis en keycaps. Posé sur un filet, sans
+    /// ombre, au-dessus de la barre d'aide.
+    fn render_menu(
+        &self,
+        item: &Item,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let chosen = menu.selected_index();
+        Some(
+            div()
+                .absolute()
+                .right(px(MENU_INSET))
+                .bottom(px(HELP_HEIGHT + MENU_INSET))
+                .w(px(MENU_WIDTH))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.rule)
+                .bg(theme.list)
+                .track_focus(&self.menu_focus)
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_menu(window, cx);
+                }))
+                .children(menu.actions().iter().enumerate().map(|(at, &action)| {
+                    let selected = chosen == Some(at);
+                    let label = self
+                        .catalog
+                        .t(action.label_key(item.pinned, self.paste_allowed))
+                        .to_owned();
+                    div().w_full().px(px(4.)).child(
+                        div()
+                            .id(("action", at))
+                            .w_full()
+                            .h(px(ROW_HEIGHT))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(6.))
+                            .text_size(px(13.))
+                            .map(|row| {
+                                if selected {
+                                    row.bg(theme.marker).text_color(theme.marker_ink)
+                                } else {
+                                    row.text_color(theme.ink)
+                                }
+                            })
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && let Some(menu) = this.menu.as_mut() {
+                                    menu.select(at);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_action(action, window, cx);
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(
+                                keycap(action.shortcut(), theme)
+                                    .flex_none()
+                                    .text_size(px(11.)),
+                            ),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Repère de défilement : montre qu'il y a plus de lignes et où l'on se trouve.
     /// Absent quand toute la liste tient à l'écran.
     fn render_scroll_thumb(&self, theme: &Theme) -> Option<impl IntoElement> {
@@ -1137,8 +1462,12 @@ impl Panel {
             ("panel.unavailable", "panel.unavailable_hint")
         } else if self.content.items.is_empty() {
             ("panel.empty", "panel.empty_hint")
-        } else {
+        } else if !self.query.is_empty() {
             ("search.none", "search.none_hint")
+        } else if self.filter == Filter::Pinned {
+            ("filter.no_pins", "filter.no_pins_hint")
+        } else {
+            ("filter.none", "filter.none_hint")
         };
         div()
             .flex_1()
@@ -1192,7 +1521,7 @@ impl Panel {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
                     .child(hint("↑ ↓", "help.navigate"))
                     .child(hint("⌘1…9", "help.paste_nth"))
-                    .child(hint("⌘⌫", "help.delete"))
+                    .child(hint("⌘K", "help.actions"))
             })
             .when(
                 self.selected_item().is_some_and(|item| item.sensitive),
@@ -1224,6 +1553,10 @@ impl Render for Panel {
                 MASK.into()
             }
         });
+        let show_filters = !self.enlarged && self.content.available;
+        let menu = self
+            .selected_item()
+            .and_then(|item| self.render_menu(item, &theme, cx));
         let body = match self.selected_item() {
             Some(item) if self.enlarged => div()
                 .flex_1()
@@ -1274,6 +1607,11 @@ impl Render for Panel {
             .on_action(cx.listener(Self::paste_nth))
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::toggle_enlarged))
+            .on_action(cx.listener(Self::paste_plain))
+            .on_action(cx.listener(Self::toggle_pin))
+            .on_action(cx.listener(Self::toggle_actions))
+            .on_action(cx.listener(Self::next_filter))
+            .on_action(cx.listener(Self::previous_filter))
             .image_cache(self.images.clone())
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
@@ -1282,21 +1620,23 @@ impl Render for Panel {
                 }
             }))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .font_family(".SystemUIFont")
             .bg(theme.shell)
             .text_color(theme.ink)
             .child(
-                // Recherche ; les Filtres viendront à côté.
+                // Recherche ; les Filtres dessous, sauf pendant l'aperçu agrandi.
                 div()
                     .flex_none()
                     .h(px(BAR_HEIGHT))
                     .px(px(16.))
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme.rule)
+                    .when(!show_filters, |bar| {
+                        bar.border_b_1().border_color(theme.rule)
+                    })
                     .map(|bar| match title {
                         Some(title) => bar
                             .text_size(px(13.))
@@ -1305,8 +1645,12 @@ impl Render for Panel {
                         None => bar.child(self.search.clone()),
                     }),
             )
+            .when(show_filters, |root| {
+                root.child(self.render_filters(&theme, cx))
+            })
             .child(body)
             .child(self.render_help(self.typing(cx), &theme))
+            .children(menu)
     }
 }
 
@@ -1518,7 +1862,7 @@ fn preview_area(facts: usize) -> (f32, f32) {
     let facts_height = 2. * 12. + 1. + FACT_HEIGHT * facts as f32;
     (
         PANEL_SIZE.0 - LIST_WIDTH - 1.,
-        PANEL_SIZE.1 - BAR_HEIGHT - HELP_HEIGHT - facts_height,
+        PANEL_SIZE.1 - BAR_HEIGHT - FILTER_HEIGHT - HELP_HEIGHT - facts_height,
     )
 }
 
@@ -1534,6 +1878,17 @@ fn preview_text(item: &Item) -> String {
     } else {
         item.text.clone()
     }
+}
+
+/// Glyphe d'Épingle (une punaise vue de face), dessiné sur une grille de 16 et rendu au
+/// triple pour rester net sur un écran Retina. `hex` : couleur `0xRRGGBB`.
+fn pin_svg(hex: u32) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" \
+         viewBox=\"0 0 16 16\"><path fill=\"#{hex:06x}\" d=\"M5.25 1h5.5a.75.75 0 0 1 0 \
+         1.5H10.25v4.1l2.35 2.05c.25.22.4.53.4.86v.74H8.75v4.5L8 16l-.75-1.25v-4.5H3v-.74\
+         c0-.33.15-.64.4-.86L5.75 6.6V2.5h-.5a.75.75 0 0 1 0-1.5z\"/></svg>"
+    )
 }
 
 /// Fenêtre du Panneau actuellement ouverte, s'il y en a une.
@@ -1559,7 +1914,7 @@ mod tests {
     fn the_preview_area_leaves_room_for_the_facts() {
         let (width, height) = preview_area(4);
         assert_eq!(width, 419.);
-        assert_eq!(height, 460. - 44. - 28. - 25. - 96.);
+        assert_eq!(height, 460. - 44. - 32. - 28. - 25. - 96.);
         assert!(preview_area(5).1 < height);
         assert_eq!(enlarged_area(), (720., 388.));
     }
@@ -1578,6 +1933,7 @@ mod tests {
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
             sensitive: false,
+            pinned: false,
         };
         assert_eq!(item_label(&item, &catalog), "a.pdf et 1 autre");
         item.kind = ItemKind::Image;
@@ -1658,6 +2014,7 @@ mod tests {
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
             sensitive,
+            pinned: false,
         };
         let items = [
             item("motdepasse123", true),
@@ -1731,6 +2088,7 @@ mod tests {
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
             sensitive: false,
+            pinned: false,
         };
         assert_eq!(preview_text(&item), "début");
         item.byte_size = 60_000;

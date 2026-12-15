@@ -4,6 +4,7 @@
 //! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande. Au premier
 //! lancement, affiche l'Accueil.
 
+mod action_menu;
 mod data_dir;
 mod format;
 mod history;
@@ -33,7 +34,7 @@ use pasty_store::{NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
-    panel::{AppIcons, Copier, Deleter, Panel, PanelContent, PanelWindow},
+    panel::{AppIcons, Copier, Deleter, Panel, PanelContent, PanelWindow, Pinner},
     welcome::Welcome,
 };
 
@@ -184,9 +185,10 @@ impl History {
     }
 
     /// Remet l'Élément `id` dans le presse-papiers pour le coller (texte complet, image
-    /// ou fichiers, marqués confidentiels s'il est sensible) et compte l'Utilisation. Ce
-    /// changement du presse-papiers n'est pas recapturé.
-    fn copy_for_paste(&mut self, id: ItemId) -> bool {
+    /// ou fichiers, marqués confidentiels s'il est sensible) et compte l'Utilisation. Avec
+    /// `plain` (« Coller sans mise en forme »), seulement son texte brut. Ce changement
+    /// du presse-papiers n'est pas recapturé.
+    fn copy_for_paste(&mut self, id: ItemId, plain: bool) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
@@ -201,7 +203,22 @@ impl History {
                 return false;
             }
         };
-        let written = match content {
+        let written = match (plain, content) {
+            (true, content) => match content.plain_text() {
+                Some(text) => self.watcher.write_text(&text, sensitive),
+                None => false,
+            },
+            (false, content) => self.write(content, sensitive),
+        };
+        if !written {
+            eprintln!("pasty : presse-papiers refusé, rien à coller");
+        }
+        written
+    }
+
+    /// Remet un contenu complet dans le presse-papiers.
+    fn write(&mut self, content: PasteContent, sensitive: bool) -> bool {
+        match content {
             PasteContent::Text(text) => self.watcher.write_text(&text, sensitive),
             PasteContent::Files(paths) => self.watcher.write_files(&paths, sensitive),
             PasteContent::Image { path, uti, text } => match std::fs::read(&path) {
@@ -212,11 +229,21 @@ impl History {
                     !text.is_empty() && self.watcher.write_text(&text, sensitive)
                 }
             },
-        };
-        if !written {
-            eprintln!("pasty : presse-papiers refusé, rien à coller");
         }
-        written
+    }
+
+    /// Épingle ou désépingle l'Élément `id` (⌘P dans le Panneau).
+    fn set_pinned(&mut self, id: ItemId, pinned: bool) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        match store.set_pinned(id, pinned, Timestamp::now()) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("pasty : Épingle non enregistrée : {error:#}");
+                false
+            }
+        }
     }
 
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau).
@@ -359,7 +386,11 @@ async fn run_event_loop(
     let mut panel: Option<PanelWindow> = None;
     let copier: Copier = {
         let history = history.clone();
-        Rc::new(move |id| history.borrow_mut().copy_for_paste(id))
+        Rc::new(move |id, plain| history.borrow_mut().copy_for_paste(id, plain))
+    };
+    let pinner: Pinner = {
+        let history = history.clone();
+        Rc::new(move |id, pinned| history.borrow_mut().set_pinned(id, pinned))
     };
     let deleter: Deleter = {
         let history = history.clone();
@@ -384,12 +415,22 @@ async fn run_event_loop(
                 let catalog = catalog.clone();
                 let copier = copier.clone();
                 let deleter = deleter.clone();
+                let pinner = pinner.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
                         cx.new(|cx| {
-                            Panel::new(content, catalog, previous_app, copier, deleter, window, cx)
+                            Panel::new(
+                                content,
+                                catalog,
+                                previous_app,
+                                copier,
+                                deleter,
+                                pinner,
+                                window,
+                                cx,
+                            )
                         })
                     })
                 });
