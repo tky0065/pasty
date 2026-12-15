@@ -8,13 +8,14 @@ use std::{
 
 use anyhow::{Context, Result};
 use pasty_core::{
-    AppSource, Exemption, Item, ItemId, RetentionCandidate, RetentionPeriod, RetentionPolicy,
-    Timestamp, fingerprint, is_capturable, items_to_delete,
+    AppSource, Exemption, Item, ItemId, ItemType, PasteFormat, Representation, RetentionCandidate,
+    RetentionPeriod, RetentionPolicy, Timestamp, content_fingerprint, detect_item_type,
+    is_capturable, items_to_delete, same_representations,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Version du schéma que ce code sait lire et écrire.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 /// Dossier des Représentations binaires, à côté de la base (ADR 0003).
 const BINARIES_DIR: &str = "binaries";
@@ -41,9 +42,23 @@ pub struct Captured {
 /// Ce qu'il faut remettre dans le presse-papiers pour coller un Élément.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pasted {
-    /// Le texte complet.
+    /// Le texte brut complet.
     pub text: String,
+    /// Les autres Représentations (RTF, HTML…) ; aucune pour Coller sans mise en forme.
+    pub representations: Vec<Representation>,
     /// Élément sensible : le presse-papiers doit le signaler comme confidentiel.
+    pub sensitive: bool,
+}
+
+/// Ce que l'utilisateur vient de copier.
+#[derive(Debug, Clone, Copy)]
+pub struct CopiedContent<'a> {
+    /// La Représentation texte brut.
+    pub text: &'a str,
+    /// Les autres Représentations gardées (RTF, HTML, URL), sans le texte brut.
+    pub representations: &'a [Representation],
+    pub app: Option<&'a AppSource>,
+    /// Copie signalée confidentielle : Élément sensible.
     pub sensitive: bool,
 }
 
@@ -88,10 +103,8 @@ impl Store {
         self.capture_text_marked(text, app, false, now)
     }
 
-    /// Enregistre un texte copié, Élément sensible si `sensitive`. Un texte identique
-    /// déjà présent n'est pas dupliqué : l'Élément existant remonte en tête, ses
-    /// Utilisations augmentent, et il devient sensible si cette copie l'est.
-    /// Renvoie `None` pour un texte qui ne mérite pas de Capture (vide).
+    /// Enregistre un texte brut copié seul, Élément sensible si `sensitive` (voir
+    /// [`Store::capture`]).
     pub fn capture_text_marked(
         &mut self,
         text: &str,
@@ -99,6 +112,29 @@ impl Store {
         sensitive: bool,
         now: Timestamp,
     ) -> Result<Option<Captured>> {
+        self.capture(
+            CopiedContent {
+                text,
+                representations: &[],
+                app,
+                sensitive,
+            },
+            now,
+        )
+    }
+
+    /// Enregistre une copie et toutes ses Représentations, avec son Type d'élément. Une
+    /// copie identique (texte brut et toutes les autres Représentations) déjà présente
+    /// n'est pas dupliquée : l'Élément existant remonte en tête, ses Utilisations
+    /// augmentent, et il devient sensible si cette copie l'est. Renvoie `None` pour une
+    /// copie qui ne mérite pas de Capture (texte vide).
+    pub fn capture(&mut self, copy: CopiedContent<'_>, now: Timestamp) -> Result<Option<Captured>> {
+        let CopiedContent {
+            text,
+            representations,
+            app,
+            sensitive,
+        } = copy;
         if !is_capturable(text) {
             return Ok(None);
         }
@@ -109,7 +145,7 @@ impl Store {
                 row.get(0)
             })?;
         let now = Timestamp(newest.map_or(now.0, |newest| now.0.max(newest + 1)));
-        let captured = match find_by_text(&tx, text)? {
+        let captured = match find_identical(&tx, text, representations)? {
             Some(existing) => {
                 let item = existing.recopied(app.cloned(), sensitive, now);
                 tx.execute(
@@ -132,22 +168,30 @@ impl Store {
             None => {
                 tx.execute(
                     "INSERT INTO items (text, byte_size, fingerprint, app_bundle_id, app_name,
-                     first_copied_at, last_copied_at, uses, sensitive)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7)",
+                     first_copied_at, last_copied_at, uses, sensitive, item_type)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8)",
                     params![
                         text,
                         text.len() as i64,
-                        fingerprint(text),
+                        content_fingerprint(text, representations),
                         app.and_then(|a| a.bundle_id.as_deref()),
                         app.map(|a| a.name.as_str()),
                         now.0,
                         sensitive,
+                        detect_item_type(text, representations).key(),
                     ],
                 )?;
-                Captured {
-                    id: ItemId(tx.last_insert_rowid()),
-                    is_new: true,
+                let id = ItemId(tx.last_insert_rowid());
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR REPLACE INTO item_representations (item_id, uti, data)
+                         VALUES (?1, ?2, ?3)",
+                    )?;
+                    for rep in representations {
+                        insert.execute(params![id.0, rep.uti, rep.data])?;
+                    }
                 }
+                Captured { id, is_new: true }
             }
         };
         tx.commit()?;
@@ -158,21 +202,33 @@ impl Store {
     /// avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
     /// pas besoin de tout lire pour s'ouvrir vite.
     pub fn recent(&self, limit: usize, max_chars: usize) -> Result<Vec<Item>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT id, substr(text, 1, ?2), byte_size, app_bundle_id, app_name,
-             first_copied_at, last_copied_at, uses, sensitive
-             FROM items ORDER BY last_copied_at DESC, id DESC LIMIT ?1",
-        )?;
+             first_copied_at, last_copied_at, uses, sensitive, item_type, {EXTRA_SIZE}
+             FROM items ORDER BY last_copied_at DESC, id DESC LIMIT ?1"
+        ))?;
         let items = stmt
             .query_map(params![limit as i64, max_chars as i64], read_item)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
     }
 
-    /// Prépare le collage de l'Élément `id` : renvoie son texte complet (et s'il est
-    /// sensible), le remonte en tête et augmente ses Utilisations. L'App source reste
-    /// celle de la dernière copie. Renvoie `None` si l'Élément n'existe plus.
-    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<Pasted>> {
+    /// Les Représentations de l'Élément `id` autres que le texte brut (RTF, HTML…), pour
+    /// l'aperçu : aucune s'il n'en a pas ou s'il n'existe plus.
+    pub fn representations(&self, id: ItemId) -> Result<Vec<Representation>> {
+        read_representations(&self.conn, id)
+    }
+
+    /// Prépare le collage de l'Élément `id` : renvoie son texte complet, ses autres
+    /// Représentations (aucune en [`PasteFormat::Plain`]) et s'il est sensible, le
+    /// remonte en tête et augmente ses Utilisations. L'App source reste celle de la
+    /// dernière copie. Renvoie `None` si l'Élément n'existe plus.
+    pub fn use_for_paste(
+        &mut self,
+        id: ItemId,
+        format: PasteFormat,
+        now: Timestamp,
+    ) -> Result<Option<Pasted>> {
         let tx = self.conn.transaction()?;
         let item = tx
             .query_row(
@@ -189,8 +245,13 @@ impl Store {
             row.get(0)
         })?;
         let now = Timestamp(now.0.max(newest + 1));
+        let representations = match format {
+            PasteFormat::Original => read_representations(&tx, id)?,
+            PasteFormat::Plain => Vec::new(),
+        };
         let pasted = Pasted {
             text: item.text.clone(),
+            representations,
             sensitive: item.sensitive,
         };
         let item = item.recopied(None, false, now);
@@ -303,10 +364,12 @@ impl Store {
         Ok(paths)
     }
 
-    /// Taille totale de l'Historique (textes et binaires), en octets.
+    /// Taille totale de l'Historique (textes, autres Représentations et binaires), en
+    /// octets.
     pub fn total_size(&self) -> Result<u64> {
         let size: i64 = self.conn.query_row(
             "SELECT COALESCE((SELECT SUM(byte_size) FROM items), 0)
+                  + COALESCE((SELECT SUM(length(data)) FROM item_representations), 0)
                   + COALESCE((SELECT SUM(byte_size) FROM item_binaries), 0)",
             [],
             |row| row.get(0),
@@ -339,14 +402,14 @@ impl Store {
 
     /// Ce que la Rétention doit savoir de chaque Élément.
     fn retention_candidates(&self) -> Result<Vec<RetentionCandidate>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT id, last_copied_at,
-                    byte_size + COALESCE(
+                    byte_size + {EXTRA_SIZE} + COALESCE(
                         (SELECT SUM(b.byte_size) FROM item_binaries b WHERE b.item_id = items.id),
                         0),
                     pinned_at IS NOT NULL, collection_id IS NOT NULL, sensitive
-             FROM items",
-        )?;
+             FROM items"
+        ))?;
         let candidates = stmt
             .query_map([], |row| {
                 Ok(RetentionCandidate {
@@ -378,12 +441,15 @@ impl Store {
                 tx.prepare_cached("SELECT id FROM item_binaries WHERE item_id = ?1")?;
             let mut delete_binaries =
                 tx.prepare_cached("DELETE FROM item_binaries WHERE item_id = ?1")?;
+            let mut delete_representations =
+                tx.prepare_cached("DELETE FROM item_representations WHERE item_id = ?1")?;
             let mut delete_item = tx.prepare_cached("DELETE FROM items WHERE id = ?1")?;
             for id in ids {
                 for binary in select.query_map([id.0], |row| row.get::<_, i64>(0))? {
                     binaries.push(binary?);
                 }
                 delete_binaries.execute([id.0])?;
+                delete_representations.execute([id.0])?;
                 deleted += delete_item.execute([id.0])?;
             }
         }
@@ -497,6 +563,34 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         // Éléments sensibles (#14, ADR 0004).
         tx.execute_batch("ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;")?;
     }
+    if version < 5 {
+        // Représentations multiples et Type d'élément (#6). Les Éléments déjà en base
+        // n'ont que leur texte brut : leur Type (lien, couleur) se déduit de lui.
+        tx.execute_batch(
+            "ALTER TABLE items ADD COLUMN item_type TEXT NOT NULL DEFAULT 'text';
+             CREATE TABLE item_representations (
+                 item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+                 uti TEXT NOT NULL,
+                 data BLOB NOT NULL,
+                 PRIMARY KEY (item_id, uti)
+             );",
+        )?;
+        let typed: Vec<(i64, ItemType)> = {
+            let mut stmt = tx.prepare("SELECT id, text FROM items")?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    detect_item_type(&row.get::<_, String>(1)?, &[]),
+                ))
+            })?
+            .filter(|row| !matches!(row, Ok((_, ItemType::Text))))
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let mut update = tx.prepare("UPDATE items SET item_type = ?1 WHERE id = ?2")?;
+        for (id, item_type) in typed {
+            update.execute(params![item_type.key(), id])?;
+        }
+    }
     tx.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION],
@@ -505,8 +599,15 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// Taille des Représentations d'un Élément autres que le texte brut, dans une requête
+/// sur `items`.
+const EXTRA_SIZE: &str = "COALESCE((SELECT SUM(length(r.data)) FROM item_representations r \
+     WHERE r.item_id = items.id), 0)";
+
 const ITEM_COLUMNS: &str = "id, text, byte_size, app_bundle_id, app_name, first_copied_at, \
-     last_copied_at, uses, sensitive";
+     last_copied_at, uses, sensitive, item_type, \
+     COALESCE((SELECT SUM(length(r.data)) FROM item_representations r \
+     WHERE r.item_id = items.id), 0)";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let bundle_id: Option<String> = row.get(3)?;
@@ -520,25 +621,56 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         last_copied_at: Timestamp(row.get(6)?),
         uses: row.get(7)?,
         sensitive: row.get(8)?,
+        item_type: ItemType::from_key(&row.get::<_, String>(9)?),
+        extra_size: row.get::<_, i64>(10)?.max(0) as u64,
     })
 }
 
-/// L'Élément dont le texte est exactement `text`, s'il existe. L'empreinte réduit la
-/// recherche ; l'égalité du texte tranche les collisions.
-fn find_by_text(tx: &Transaction<'_>, text: &str) -> Result<Option<Item>> {
-    let item = tx
-        .query_row(
-            &format!("SELECT {ITEM_COLUMNS} FROM items WHERE fingerprint = ?1 AND text = ?2"),
-            params![fingerprint(text), text],
+fn read_representations(conn: &Connection, id: ItemId) -> Result<Vec<Representation>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT uti, data FROM item_representations WHERE item_id = ?1 ORDER BY uti",
+    )?;
+    let reps = stmt
+        .query_map([id.0], |row| {
+            Ok(Representation {
+                uti: row.get(0)?,
+                data: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(reps)
+}
+
+/// L'Élément dont le texte brut est exactement `text` et dont les autres
+/// Représentations sont exactement `representations`, s'il existe. L'empreinte réduit
+/// la recherche ; la comparaison de tout le contenu tranche les collisions.
+fn find_identical(
+    tx: &Transaction<'_>,
+    text: &str,
+    representations: &[Representation],
+) -> Result<Option<Item>> {
+    let candidates = {
+        let mut stmt = tx.prepare_cached(&format!(
+            "SELECT {ITEM_COLUMNS} FROM items WHERE fingerprint = ?1 AND text = ?2"
+        ))?;
+        stmt.query_map(
+            params![content_fingerprint(text, representations), text],
             read_item,
-        )
-        .optional()?;
-    Ok(item)
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for item in candidates {
+        if same_representations(&read_representations(tx, item.id)?, representations) {
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pasty_core::{HTML, RTF, URL, fingerprint};
 
     fn safari() -> AppSource {
         AppSource {
@@ -759,7 +891,7 @@ mod tests {
             .unwrap();
         // Horloge qui recule : le collage passe quand même en tête.
         let text = store
-            .use_for_paste(pasted, Timestamp(500))
+            .use_for_paste(pasted, PasteFormat::Original, Timestamp(500))
             .unwrap()
             .unwrap();
         assert_eq!(text.text, long);
@@ -776,7 +908,12 @@ mod tests {
     #[test]
     fn pasting_a_missing_item_returns_nothing() {
         let mut store = Store::open_in_memory().unwrap();
-        assert_eq!(store.use_for_paste(ItemId(42), Timestamp(1)).unwrap(), None);
+        assert_eq!(
+            store
+                .use_for_paste(ItemId(42), PasteFormat::Original, Timestamp(1))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1101,11 +1238,15 @@ mod tests {
             items.iter().map(|item| item.sensitive).collect::<Vec<_>>(),
             [false, true]
         );
-        let pasted = store.use_for_paste(secret, NOW).unwrap().unwrap();
+        let pasted = store
+            .use_for_paste(secret, PasteFormat::Original, NOW)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             pasted,
             Pasted {
                 text: "hunter2".into(),
+                representations: Vec::new(),
                 sensitive: true
             }
         );
@@ -1149,7 +1290,11 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let secret = capture_sensitive(&mut store, "secret", 30);
         store
-            .use_for_paste(secret, Timestamp(NOW.0 - 2 * DAY / 24))
+            .use_for_paste(
+                secret,
+                PasteFormat::Original,
+                Timestamp(NOW.0 - 2 * DAY / 24),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(store.apply_retention(NOW).unwrap(), 0);
@@ -1167,6 +1312,8 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "ALTER TABLE items DROP COLUMN sensitive;
+             ALTER TABLE items DROP COLUMN item_type;
+             DROP TABLE item_representations;
              UPDATE meta SET value = 3 WHERE key = 'schema_version';",
         )
         .unwrap();
@@ -1180,5 +1327,216 @@ mod tests {
         assert!(!items[0].sensitive);
         capture_sensitive(&mut store, "après", 0);
         assert!(store.recent(1, 100).unwrap()[0].sensitive);
+    }
+
+    fn rtf(body: &str) -> Representation {
+        Representation::new(RTF, format!(r"{{\rtf1 {body}}}").into_bytes())
+    }
+
+    fn capture_copy(
+        store: &mut Store,
+        text: &str,
+        representations: &[Representation],
+        at: i64,
+    ) -> Captured {
+        store
+            .capture(
+                CopiedContent {
+                    text,
+                    representations,
+                    app: Some(&safari()),
+                    sensitive: false,
+                },
+                Timestamp(at),
+            )
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn every_representation_is_kept_and_pasted_back_unless_plain() {
+        // Scénario 3 : un paragraphe mis en forme dans Pages.
+        let mut store = Store::open_in_memory().unwrap();
+        let reps = [
+            rtf(r"Le \b gras\b0"),
+            Representation::new(HTML, b"<p>Le <b>gras</b></p>".to_vec()),
+        ];
+        let id = capture_copy(&mut store, "Le gras", &reps, 1_000).id;
+        let item = &store.recent(10, 100).unwrap()[0];
+        assert_eq!(item.item_type, ItemType::RichText);
+        assert_eq!(item.byte_size, 7);
+        let extra = (reps[0].data.len() + reps[1].data.len()) as u64;
+        assert_eq!(item.extra_size, extra);
+        assert_eq!(item.total_size(), 7 + extra);
+        assert_eq!(store.total_size().unwrap(), 7 + extra);
+        // Lues dans l'ordre de leur type : HTML puis RTF.
+        let expected = vec![reps[1].clone(), reps[0].clone()];
+        assert_eq!(store.representations(id).unwrap(), expected);
+
+        let pasted = store
+            .use_for_paste(id, PasteFormat::Original, Timestamp(2_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pasted.text, "Le gras");
+        assert_eq!(pasted.representations, expected);
+        let plain = store
+            .use_for_paste(id, PasteFormat::Plain, Timestamp(3_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.text, "Le gras");
+        assert!(plain.representations.is_empty());
+        // Coller sans mise en forme ne retire rien à l'Élément.
+        assert_eq!(store.representations(id).unwrap(), expected);
+        assert_eq!(store.recent(1, 100).unwrap()[0].uses, 3);
+    }
+
+    #[test]
+    fn deduplication_compares_every_representation() {
+        let mut store = Store::open_in_memory().unwrap();
+        let bold = rtf(r"\b x");
+        let italic = rtf(r"\i x");
+        let html = Representation::new(HTML, b"<b>x</b>".to_vec());
+        let first = capture_copy(&mut store, "x", &[bold.clone(), html.clone()], 1_000);
+        // Mêmes Représentations, autre ordre : le même Élément remonte.
+        let again = capture_copy(&mut store, "x", &[html.clone(), bold.clone()], 2_000);
+        assert_eq!(again.id, first.id);
+        assert!(!again.is_new);
+        // Même texte brut, autre mise en forme, ou sans mise en forme : autres Éléments.
+        assert!(capture_copy(&mut store, "x", &[italic], 3_000).is_new);
+        assert!(capture_copy(&mut store, "x", &[bold.clone()], 4_000).is_new);
+        let plain = capture_copy(&mut store, "x", &[], 5_000);
+        assert!(plain.is_new);
+        assert_eq!(store.recent(10, 100).unwrap().len(), 4);
+        // Le texte brut seul se déduplique toujours avec lui-même.
+        assert_eq!(
+            store
+                .capture_text("x", None, Timestamp(6_000))
+                .unwrap()
+                .unwrap()
+                .id,
+            plain.id
+        );
+        assert_eq!(store.recent(10, 100).unwrap()[0].uses, 2);
+    }
+
+    #[test]
+    fn links_and_colors_get_their_type() {
+        let mut store = Store::open_in_memory().unwrap();
+        let url = Representation::new(URL, b"https://www.apple.com/fr/".to_vec());
+        capture_copy(&mut store, "https://www.apple.com/fr/", &[url], 1_000);
+        capture_copy(&mut store, "#FF5733", &[rtf("#FF5733")], 2_000);
+        capture_copy(&mut store, "Bonjour", &[], 3_000);
+        let types: Vec<ItemType> = store
+            .recent(10, 100)
+            .unwrap()
+            .iter()
+            .map(|item| item.item_type)
+            .collect();
+        assert_eq!(types, [ItemType::Text, ItemType::Color, ItemType::Link]);
+    }
+
+    #[test]
+    fn representations_go_with_their_item() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = capture_copy(&mut store, "vieux", &[rtf("vieux")], NOW.0 - 40 * DAY).id;
+        capture_copy(&mut store, "récent", &[rtf("récent")], NOW.0);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert!(store.representations(id).unwrap().is_empty());
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM item_representations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn rich_representations_count_against_the_size_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        let big = Representation::new(HTML, vec![b'x'; 1_000]);
+        capture_copy(&mut store, "a", &[big], NOW.0 - 2 * DAY);
+        capture_copy(&mut store, "b", &[], NOW.0 - DAY);
+        store
+            .set_retention_policy(RetentionPolicy {
+                period: RetentionPeriod::Unlimited,
+                size_cap: 500,
+            })
+            .unwrap();
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["b"]);
+    }
+
+    #[test]
+    fn a_sensitive_rich_copy_pastes_all_its_representations() {
+        let mut store = Store::open_in_memory().unwrap();
+        let reps = [rtf("s3cret")];
+        let id = store
+            .capture(
+                CopiedContent {
+                    text: "s3cret",
+                    representations: &reps,
+                    app: None,
+                    sensitive: true,
+                },
+                NOW,
+            )
+            .unwrap()
+            .unwrap()
+            .id;
+        let pasted = store
+            .use_for_paste(id, PasteFormat::Original, NOW)
+            .unwrap()
+            .unwrap();
+        assert!(pasted.sensitive);
+        assert_eq!(pasted.representations, reps);
+        let plain = store
+            .use_for_paste(id, PasteFormat::Plain, NOW)
+            .unwrap()
+            .unwrap();
+        assert!(plain.sensitive);
+    }
+
+    #[test]
+    fn a_version_4_database_file_gets_item_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        for (text, at) in [("https://example.com/x", 1), ("#ABC", 2), ("texte", 3)] {
+            store.capture_text(text, None, Timestamp(at)).unwrap();
+        }
+        drop(store);
+        // Retour au schéma 4 : sans Type ni Représentations.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE items DROP COLUMN item_type;
+             DROP TABLE item_representations;
+             UPDATE meta SET value = 4 WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let types: Vec<(String, ItemType)> = store
+            .recent(10, 100)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.text, item.item_type))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("texte".to_owned(), ItemType::Text),
+                ("#ABC".to_owned(), ItemType::Color),
+                ("https://example.com/x".to_owned(), ItemType::Link),
+            ]
+        );
+        // Un texte déjà en base se déduplique toujours.
+        let again = store
+            .capture_text("texte", None, Timestamp(9))
+            .unwrap()
+            .unwrap();
+        assert!(!again.is_new);
     }
 }

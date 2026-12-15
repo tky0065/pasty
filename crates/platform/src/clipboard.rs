@@ -2,14 +2,20 @@
 
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::{NSImage, NSPasteboard, NSRunningApplication, NSWorkspace};
-use objc2_foundation::{NSSize, NSString};
+use objc2_foundation::{NSData, NSSize, NSString};
 
-use pasty_core::{CONCEALED_MARKER, is_sensitive_marker};
+use pasty_core::{
+    CONCEALED_MARKER, KEPT_REPRESENTATIONS, PLAIN_TEXT, Representation, is_sensitive_marker,
+};
 
 use crate::focus::is_other_app;
 
 /// Type uniforme du texte brut dans le presse-papiers (`NSPasteboardTypeString`).
-const PLAIN_TEXT_TYPE: &str = "public.utf8-plain-text";
+const PLAIN_TEXT_TYPE: &str = PLAIN_TEXT;
+
+/// Au-delà de cette taille (50 Mo), les Représentations enrichies d'une copie sont
+/// abandonnées : le texte brut seul est gardé.
+pub const MAX_EXTRA_BYTES: usize = 50 * 1024 * 1024;
 
 /// Côté visé des icônes d'apps, en pixels (16 pt en Retina, avec de la marge).
 pub const ICON_PIXELS: isize = 64;
@@ -42,7 +48,10 @@ impl ChangeTracker {
 
 /// Un texte qui vient d'être copié, avec l'app au premier plan à ce moment-là.
 pub struct Copied {
+    /// La Représentation texte brut.
     pub text: String,
+    /// Les autres Représentations gardées ([`KEPT_REPRESENTATIONS`] : RTF, HTML, URL).
+    pub representations: Vec<Representation>,
     pub app: Option<FrontApp>,
     /// Copie signalée confidentielle (`org.nspasteboard.ConcealedType`…) : à capturer
     /// comme Élément sensible.
@@ -113,8 +122,9 @@ impl ClipboardWatcher {
         }
     }
 
-    /// Le texte copié depuis le dernier appel, s'il y en a un. Une copie sans texte brut
-    /// (image seule, fichier…) est ignorée pour l'instant.
+    /// Le texte copié depuis le dernier appel, s'il y en a un, avec ses Représentations
+    /// enrichies. Une copie sans texte brut (image seule, fichier…) est ignorée pour
+    /// l'instant.
     pub fn poll(&mut self) -> Option<Copied> {
         if !self.tracker.changed(self.pasteboard.changeCount()) {
             return None;
@@ -128,19 +138,31 @@ impl ClipboardWatcher {
             .types()
             .map(|types| types.iter().map(|kind| kind.to_string()).collect())
             .unwrap_or_default();
+        let representations = kept_representations(&types, |uti| {
+            self.pasteboard
+                .dataForType(&NSString::from_str(uti))
+                .map(|data| data.to_vec())
+        });
         Some(Copied {
             text,
+            representations,
             app: FrontApp::frontmost(),
             sensitive: is_sensitive_marker(&types),
         })
     }
 
-    /// Remplace le contenu du presse-papiers par `text`, sans que ce changement soit
-    /// ensuite signalé comme une copie. `concealed` le marque confidentiel, comme
-    /// l'avait fait l'app source d'un Élément sensible, pour que les autres
-    /// gestionnaires de presse-papiers le traitent de même. Renvoie `false` si macOS
-    /// l'a refusé.
-    pub fn write_text(&mut self, text: &str, concealed: bool) -> bool {
+    /// Remplace le contenu du presse-papiers par `text` et les autres Représentations
+    /// `representations` (aucune pour Coller sans mise en forme), sans que ce
+    /// changement soit ensuite signalé comme une copie. `concealed` le marque
+    /// confidentiel, comme l'avait fait l'app source d'un Élément sensible, pour que les
+    /// autres gestionnaires de presse-papiers le traitent de même. Renvoie `false` si
+    /// macOS l'a refusé.
+    pub fn write(
+        &mut self,
+        text: &str,
+        representations: &[Representation],
+        concealed: bool,
+    ) -> bool {
         self.pasteboard.clearContents();
         // Le marqueur d'abord : un secret ne doit jamais se retrouver dans le
         // presse-papiers sans lui.
@@ -149,7 +171,16 @@ impl ClipboardWatcher {
                 &NSString::from_str(""),
                 &NSString::from_str(CONCEALED_MARKER),
             );
-        let written = marked
+        // Les Représentations enrichies d'abord : une app qui lit la première qu'elle
+        // connaît prend la mise en forme plutôt que le texte brut.
+        let enriched = marked
+            && representations.iter().all(|rep| {
+                self.pasteboard.setData_forType(
+                    Some(&NSData::with_bytes(&rep.data)),
+                    &NSString::from_str(&rep.uti),
+                )
+            });
+        let written = enriched
             && self.pasteboard.setString_forType(
                 &NSString::from_str(text),
                 &NSString::from_str(PLAIN_TEXT_TYPE),
@@ -165,9 +196,67 @@ impl Default for ClipboardWatcher {
     }
 }
 
+/// Les Représentations à garder parmi les types `types` d'une copie, lues par `read`,
+/// dans l'ordre du presse-papiers. Au-delà de [`MAX_EXTRA_BYTES`], aucune.
+fn kept_representations(
+    types: &[String],
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Vec<Representation> {
+    let mut total = 0usize;
+    let mut kept = Vec::new();
+    for uti in types {
+        if !KEPT_REPRESENTATIONS.contains(&uti.as_str())
+            || kept.iter().any(|r: &Representation| r.uti == *uti)
+        {
+            continue;
+        }
+        let Some(data) = read(uti) else { continue };
+        total = total.saturating_add(data.len());
+        if total > MAX_EXTRA_BYTES {
+            return Vec::new();
+        }
+        kept.push(Representation::new(uti.clone(), data));
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_rich_text_and_link_representations_are_kept() {
+        let types: Vec<String> = [
+            "public.utf8-plain-text",
+            "public.rtf",
+            "com.apple.iWork.pasteboardState",
+            "public.html",
+            "public.rtf",
+            "public.png",
+            "public.url",
+        ]
+        .map(String::from)
+        .to_vec();
+        let kept = kept_representations(&types, |uti| Some(uti.as_bytes().to_vec()));
+        let utis: Vec<&str> = kept.iter().map(|rep| rep.uti.as_str()).collect();
+        assert_eq!(utis, ["public.rtf", "public.html", "public.url"]);
+        assert_eq!(kept[0].data, b"public.rtf");
+    }
+
+    #[test]
+    fn oversized_or_unreadable_representations_are_dropped() {
+        let types = vec!["public.rtf".to_owned(), "public.html".to_owned()];
+        assert!(
+            kept_representations(&types, |uti| (uti == "public.html").then(|| vec![
+                0;
+                MAX_EXTRA_BYTES
+                    + 1
+            ]))
+            .is_empty()
+        );
+        let kept = kept_representations(&types, |uti| (uti == "public.html").then(Vec::new));
+        assert_eq!(kept.len(), 1);
+    }
 
     #[test]
     fn a_change_is_reported_once() {

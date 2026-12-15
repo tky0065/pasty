@@ -4,6 +4,7 @@
 //! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande. Au premier
 //! lancement, affiche l'Accueil.
 
+mod assets;
 mod data_dir;
 mod format;
 mod history;
@@ -22,16 +23,16 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
-use pasty_core::{AppSource, ItemId, Timestamp, resolve_language};
+use pasty_core::{AppSource, ItemId, PasteFormat, Representation, Timestamp, resolve_language};
 use pasty_platform::{
     ClipboardWatcher, Copied, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp,
     Shortcut,
 };
-use pasty_store::Store;
+use pasty_store::{CopiedContent, Store};
 
 use crate::{
     i18n::Catalog,
-    panel::{AppIcons, Copier, Panel, PanelContent, PanelWindow},
+    panel::{AppIcons, Copier, Panel, PanelContent, PanelWindow, RepresentationsReader},
     welcome::Welcome,
 };
 
@@ -105,12 +106,13 @@ impl History {
             bundle_id: app.bundle_id.clone(),
             name: app.name.clone(),
         });
-        if let Err(error) = store.capture_text_marked(
-            &copied.text,
-            app.as_ref(),
-            copied.sensitive,
-            Timestamp::now(),
-        ) {
+        let content = CopiedContent {
+            text: &copied.text,
+            representations: &copied.representations,
+            app: app.as_ref(),
+            sensitive: copied.sensitive,
+        };
+        if let Err(error) = store.capture(content, Timestamp::now()) {
             eprintln!("pasty : Capture impossible : {error:#}");
             return;
         }
@@ -135,13 +137,14 @@ impl History {
     }
 
     /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet
+    /// et, sauf pour Coller sans mise en forme, toutes ses autres Représentations
     /// (marqué confidentiel s'il est sensible), et compte l'Utilisation. Ce changement
     /// du presse-papiers n'est pas recapturé.
-    fn copy_for_paste(&mut self, id: ItemId) -> bool {
+    fn copy_for_paste(&mut self, id: ItemId, format: PasteFormat) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        let pasted = match store.use_for_paste(id, Timestamp::now()) {
+        let pasted = match store.use_for_paste(id, format, Timestamp::now()) {
             Ok(Some(pasted)) => pasted,
             Ok(None) => {
                 eprintln!("pasty : Élément introuvable, rien à coller");
@@ -152,11 +155,24 @@ impl History {
                 return false;
             }
         };
-        let written = self.watcher.write_text(&pasted.text, pasted.sensitive);
+        let written = self
+            .watcher
+            .write(&pasted.text, &pasted.representations, pasted.sensitive);
         if !written {
             eprintln!("pasty : presse-papiers refusé, rien à coller");
         }
         written
+    }
+
+    /// Les Représentations enrichies de l'Élément `id`, pour son aperçu.
+    fn representations(&self, id: ItemId) -> Vec<Representation> {
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        store.representations(id).unwrap_or_else(|error| {
+            eprintln!("pasty : Représentations illisibles : {error:#}");
+            Vec::new()
+        })
     }
 
     /// Ce que le Panneau montre. Lit d'abord le presse-papiers : un texte copié juste
@@ -187,60 +203,62 @@ fn tiff_image(bytes: Vec<u8>) -> Arc<Image> {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        cx.set_activation_policy(ActivationPolicy::Accessory);
-        Panel::bind_keys(cx);
-        Welcome::bind_keys(cx);
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+            Panel::bind_keys(cx);
+            Welcome::bind_keys(cx);
 
-        let catalog = Rc::new(Catalog::load(resolve_language(
-            sys_locale::get_locale().as_deref(),
-        )));
-        let (events_tx, events) = mpsc::unbounded();
+            let catalog = Rc::new(Catalog::load(resolve_language(
+                sys_locale::get_locale().as_deref(),
+            )));
+            let (events_tx, events) = mpsc::unbounded();
 
-        let labels = MenuLabels {
-            open: catalog.t("menu.open").to_owned(),
-            quit: catalog.t("menu.quit").to_owned(),
-        };
-        let menu_bar = match MenuBar::install(&labels, events_tx.clone()) {
-            Ok(menu_bar) => Some(menu_bar),
-            Err(error) => {
-                eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
-                None
+            let labels = MenuLabels {
+                open: catalog.t("menu.open").to_owned(),
+                quit: catalog.t("menu.quit").to_owned(),
+            };
+            let menu_bar = match MenuBar::install(&labels, events_tx.clone()) {
+                Ok(menu_bar) => Some(menu_bar),
+                Err(error) => {
+                    eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
+                    None
+                }
+            };
+            // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
+            let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
+                Ok(shortcut) => Some(shortcut),
+                Err(error) => {
+                    eprintln!("pasty : raccourci global indisponible : {error:#}");
+                    None
+                }
+            };
+
+            if let Some(marker) = data_dir::welcomed_marker()
+                && data_dir::needs_welcome(&marker)
+            {
+                Welcome::open(catalog.clone(), marker, cx);
             }
-        };
-        // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
-        let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
-            Ok(shortcut) => Some(shortcut),
-            Err(error) => {
-                eprintln!("pasty : raccourci global indisponible : {error:#}");
-                None
-            }
-        };
 
-        if let Some(marker) = data_dir::welcomed_marker()
-            && data_dir::needs_welcome(&marker)
-        {
-            Welcome::open(catalog.clone(), marker, cx);
-        }
-
-        let history = Rc::new(RefCell::new(History::open()));
-        cx.spawn({
-            let history = history.clone();
-            async move |cx| retention_loop(history, cx).await
-        })
-        .detach();
-        cx.spawn({
-            let history = history.clone();
-            async move |cx| capture_loop(history, cx).await
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            // Garder l'icône et le raccourci vivants aussi longtemps que l'app.
-            let _platform = (menu_bar, shortcut);
-            run_event_loop(events, history, catalog, cx).await;
-        })
-        .detach();
-    });
+            let history = Rc::new(RefCell::new(History::open()));
+            cx.spawn({
+                let history = history.clone();
+                async move |cx| retention_loop(history, cx).await
+            })
+            .detach();
+            cx.spawn({
+                let history = history.clone();
+                async move |cx| capture_loop(history, cx).await
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                // Garder l'icône et le raccourci vivants aussi longtemps que l'app.
+                let _platform = (menu_bar, shortcut);
+                run_event_loop(events, history, catalog, cx).await;
+            })
+            .detach();
+        });
 }
 
 /// Capture chaque nouveau texte copié, tant que l'app tourne.
@@ -269,7 +287,11 @@ async fn run_event_loop(
     let mut panel: Option<PanelWindow> = None;
     let copier: Copier = {
         let history = history.clone();
-        Rc::new(move |id| history.borrow_mut().copy_for_paste(id))
+        Rc::new(move |id, format| history.borrow_mut().copy_for_paste(id, format))
+    };
+    let reader: RepresentationsReader = {
+        let history = history.clone();
+        Rc::new(move |id| history.borrow().representations(id))
     };
     while let Some(event) = events.next().await {
         match event {
@@ -289,11 +311,14 @@ async fn run_event_loop(
                 let content = history.borrow_mut().panel_content();
                 let catalog = catalog.clone();
                 let copier = copier.clone();
+                let reader = reader.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| Panel::new(content, catalog, previous_app, copier, window, cx))
+                        cx.new(|cx| {
+                            Panel::new(content, catalog, previous_app, copier, reader, window, cx)
+                        })
                     })
                 });
                 match opening.await {

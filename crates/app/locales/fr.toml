@@ -13,12 +13,14 @@
 "preview.copied" = "Dernière copie"
 "preview.size" = "Taille"
 "preview.sensitive_hint" = "Élément sensible : survolez-le ou maintenez ⌥ pour l'afficher."
+"preview.type" = "Type"
 "preview.uses" = "Utilisations"
 
 "help.navigate" = "Parcourir"
 "help.reveal" = "Afficher"
 "help.close" = "Fermer"
 "help.paste" = "Coller"
+"help.plain" = "Sans mise en forme"
 "help.copy" = "Copier"
 
 "notice.before" = "Copié. Appuyez sur"
@@ -75,3 +77,8 @@
 "size.kb" = "{n} Ko"
 "size.mb" = "{n} Mo"
 "size.gb" = "{n} Go"
+
+"type.text" = "Texte"
+"type.rich_text" = "Texte enrichi"
+"type.link" = "Lien"
+"type.color" = "Couleur"

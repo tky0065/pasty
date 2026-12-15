@@ -2,6 +2,8 @@
 
 use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 
+use crate::ItemType;
+
 /// Instant, en millisecondes depuis l'époque Unix (UTC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub i64);
@@ -49,15 +51,20 @@ pub struct AppSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ItemId(pub i64);
 
-/// Une chose copiée par l'utilisateur. Pour l'instant, seulement du texte brut.
+/// Une chose copiée par l'utilisateur : sa Représentation texte brut, son Type
+/// d'élément et ses faits. Ses autres Représentations (RTF, HTML…) se lisent à part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
-    /// Le texte copié, ou seulement son début quand l'Historique est lu pour
+    /// Le texte brut copié, ou seulement son début quand l'Historique est lu pour
     /// l'affichage (voir [`Item::is_excerpt`]).
     pub text: String,
-    /// Taille du contenu complet, en octets (UTF-8).
+    /// Taille du texte brut complet, en octets (UTF-8).
     pub byte_size: u64,
+    /// Taille des autres Représentations (RTF, HTML…), en octets.
+    pub extra_size: u64,
+    /// Type d'élément, déduit des Représentations à la Capture.
+    pub item_type: ItemType,
     pub app: Option<AppSource>,
     /// Première copie de ce contenu.
     pub first_copied_at: Timestamp,
@@ -71,6 +78,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// Taille de toutes les Représentations, en octets.
+    pub fn total_size(&self) -> u64 {
+        self.byte_size.saturating_add(self.extra_size)
+    }
+
     /// Vrai si `text` n'est que le début du contenu.
     pub fn is_excerpt(&self) -> bool {
         (self.text.len() as u64) < self.byte_size
@@ -138,6 +150,8 @@ mod tests {
             id: ItemId(1),
             text: "bonjour".into(),
             byte_size: 7,
+            extra_size: 0,
+            item_type: ItemType::Text,
             app: Some(AppSource {
                 bundle_id: Some("com.apple.Safari".into()),
                 name: "Safari".into(),

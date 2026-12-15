@@ -2,7 +2,9 @@
 //!
 //! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné.
 //! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
-//! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
+//! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]),
+//! avec toutes ses Représentations ; ⇧⏎ le colle sans mise en forme. L'aperçu et la
+//! ligne s'adaptent au Type d'élément (texte enrichi, lien, couleur).
 //! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
 //! maintient pas ⌥ ([`Reveal`]).
 
@@ -10,15 +12,20 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
-    ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent, SharedString,
-    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions,
-    div, img, list, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, FontStyle, FontWeight, HighlightStyle,
+    Hsla, Image, KeyBinding, ListAlignment, ListState, Modifiers, ModifiersChangedEvent,
+    MouseMoveEvent, SharedString, StrikethroughStyle, StyledText, Subscription, UnderlineStyle,
+    Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img,
+    list, prelude::*, px, size, svg,
 };
-use pasty_core::{Item, ItemId};
+use pasty_core::{
+    HTML, Item, ItemId, ItemType, PasteFormat, RTF, Representation, Rgba, link_domain, parse_color,
+    rich,
+};
 use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
 
 use crate::{
+    assets::{LINK_ICON, RICH_TEXT_ICON},
     format,
     history::{Reveal, Row, Rows, Selection},
     i18n::Catalog,
@@ -26,11 +33,18 @@ use crate::{
     theme::Theme,
 };
 
-actions!(panel, [Dismiss, SelectNext, SelectPrevious, Paste]);
+actions!(
+    panel,
+    [Dismiss, SelectNext, SelectPrevious, Paste, PastePlain]
+);
 
-/// Remet l'Élément donné dans le presse-papiers (texte complet) et compte l'Utilisation.
-/// Renvoie `false` si c'est impossible (Élément supprimé, presse-papiers refusé).
-pub type Copier = Rc<dyn Fn(ItemId) -> bool>;
+/// Remet l'Élément donné dans le presse-papiers (texte complet, et ses autres
+/// Représentations sauf sans mise en forme) et compte l'Utilisation. Renvoie `false` si
+/// c'est impossible (Élément supprimé, presse-papiers refusé).
+pub type Copier = Rc<dyn Fn(ItemId, PasteFormat) -> bool>;
+
+/// Lit les Représentations enrichies d'un Élément (RTF, HTML…), pour son aperçu.
+pub type RepresentationsReader = Rc<dyn Fn(ItemId) -> Vec<Representation>>;
 
 /// Attente maximale du retour de l'app précédente au premier plan avant ⌘V.
 const FRONTMOST_POLL: Duration = Duration::from_millis(10);
@@ -51,6 +65,10 @@ const LIST_WIDTH: f32 = 300.;
 const ROW_HEIGHT: f32 = 32.;
 const ICON_SIZE: f32 = 16.;
 const LABEL_WIDTH: f32 = 112.;
+/// Marque de Type d'élément au bout d'une ligne.
+const TYPE_MARK_SIZE: f32 = 12.;
+/// Pastille de l'aperçu d'une couleur.
+const SWATCH_SIZE: f32 = 64.;
 
 /// Au-delà, l'aperçu tronque le contenu : l'afficher en entier figerait le Panneau.
 pub const PREVIEW_CHARS: usize = 20_000;
@@ -79,6 +97,11 @@ pub struct Panel {
     catalog: Rc<Catalog>,
     previous_app: Option<PreviousApp>,
     copier: Copier,
+    reader: RepresentationsReader,
+    /// Aperçu mis en forme du dernier texte enrichi sélectionné, lu à la sélection
+    /// plutôt qu'à l'ouverture du Panneau. `None` dedans : rien de lisible, le texte brut
+    /// sert d'aperçu.
+    rich: Option<(ItemId, Option<rich::StyledText>)>,
     /// Permission Accessibilité à l'ouverture : ⏎ colle, ou copie seulement.
     paste_allowed: bool,
     content: PanelContent,
@@ -97,6 +120,7 @@ impl Panel {
             KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
             KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
             KeyBinding::new("enter", Paste, Some(KEY_CONTEXT)),
+            KeyBinding::new("shift-enter", PastePlain, Some(KEY_CONTEXT)),
         ]);
     }
 
@@ -113,12 +137,14 @@ impl Panel {
     }
 
     /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus et
-    /// où coller ; `copier` remet un Élément dans le presse-papiers.
+    /// où coller ; `copier` remet un Élément dans le presse-papiers ; `reader` lit ses
+    /// Représentations enrichies pour l'aperçu.
     pub fn new(
         content: PanelContent,
         catalog: Rc<Catalog>,
         previous_app: Option<PreviousApp>,
         copier: Copier,
+        reader: RepresentationsReader,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Panel {
@@ -144,6 +170,8 @@ impl Panel {
             catalog,
             previous_app,
             copier,
+            reader,
+            rich: None,
             paste_allowed: accessibility_granted(),
             selection: Selection::new(content.items.len()),
             reveal: Reveal::default(),
@@ -165,18 +193,25 @@ impl Panel {
         }
     }
 
-    /// Colle l'Élément d'indice `index` de la liste affichée : point d'entrée unique du
-    /// collage (⏎, et plus tard ⌘1…⌘9).
+    /// Colle l'Élément d'indice `index` de la liste affichée, avec toutes ses
+    /// Représentations ou sans mise en forme : point d'entrée unique du collage (⏎, ⇧⏎,
+    /// et plus tard ⌘1…⌘9).
     ///
     /// L'Élément est remis dans le presse-papiers, le Panneau se ferme et l'app
     /// précédente revient au premier plan. Avec la permission Accessibilité, pasty y
     /// simule ⌘V ; sans elle, une mention invite à appuyer sur ⌘V. Sans app précédente,
     /// l'Élément est seulement copié.
-    pub fn paste(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn paste(
+        &mut self,
+        index: usize,
+        format: PasteFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(item) = self.content.items.get(index) else {
             return;
         };
-        if !(self.copier)(item.id) {
+        if !(self.copier)(item.id, format) {
             return;
         }
         let closing = window.window_handle().window_id();
@@ -194,8 +229,43 @@ impl Panel {
 
     fn paste_selected(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.selection.index() {
-            self.paste(index, window, cx);
+            self.paste(index, PasteFormat::Original, window, cx);
         }
+    }
+
+    fn paste_selected_plain(
+        &mut self,
+        _: &PastePlain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.selection.index() {
+            self.paste(index, PasteFormat::Plain, window, cx);
+        }
+    }
+
+    /// Lit l'aperçu mis en forme de l'Élément sélectionné s'il est un texte enrichi et
+    /// qu'il n'est pas déjà lu.
+    fn load_rich_preview(&mut self) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if item.item_type != ItemType::RichText
+            || self.rich.as_ref().is_some_and(|(id, _)| *id == item.id)
+        {
+            return;
+        }
+        let id = item.id;
+        let styled = rich_preview(&(self.reader)(id));
+        self.rich = Some((id, styled));
+    }
+
+    /// L'aperçu mis en forme de `item`, s'il est lu.
+    fn rich_of(&self, item: &Item) -> Option<&rich::StyledText> {
+        self.rich
+            .as_ref()
+            .filter(|(id, _)| *id == item.id)
+            .and_then(|(_, styled)| styled.as_ref())
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,7 +401,17 @@ impl Panel {
                                     .truncate()
                                     .text_size(px(13.))
                                     .child(label),
-                            ),
+                            )
+                            // Un Élément masqué ne trahit pas son Type (une couleur se
+                            // lirait à sa pastille).
+                            .when(!masked, |row| {
+                                let mark_ink = if selected {
+                                    theme.marker_ink
+                                } else {
+                                    theme.ink_muted
+                                };
+                                row.children(type_mark(item, mark_ink, &theme))
+                            }),
                     )
                     .into_any_element()
             }
@@ -397,6 +477,7 @@ impl Panel {
             || catalog.t("panel.unknown_app").to_owned().into(),
             |app| app.name.clone().into(),
         );
+        let shows = self.reveal.preview_shows(item);
         let fact = |label: &str, value: AnyElement| {
             div()
                 .flex()
@@ -437,7 +518,7 @@ impl Panel {
                     })
                     .map(|content| {
                         if self.reveal.preview_shows(item) {
-                            content.child(preview_text(item))
+                            content.child(self.render_content(item, theme))
                         } else {
                             content.child(MASK).child(
                                 div()
@@ -468,6 +549,15 @@ impl Panel {
                             .child(div().truncate().child(app_name))
                             .into_any_element(),
                     ))
+                    // Le Type d'un secret masqué en dirait trop (une couleur, un lien).
+                    .when(shows, |facts| {
+                        facts.child(fact(
+                            "preview.type",
+                            div()
+                                .child(catalog.t(type_label(item.item_type)).to_owned())
+                                .into_any_element(),
+                        ))
+                    })
                     .child(fact(
                         "preview.copied",
                         div()
@@ -479,11 +569,11 @@ impl Panel {
                             .into_any_element(),
                     ))
                     // La taille d'un secret masqué trahirait sa longueur.
-                    .when(self.reveal.preview_shows(item), |facts| {
+                    .when(shows, |facts| {
                         facts.child(fact(
                             "preview.size",
                             div()
-                                .child(format::size(item.byte_size, catalog))
+                                .child(format::size(item.total_size(), catalog))
                                 .into_any_element(),
                         ))
                     })
@@ -492,6 +582,88 @@ impl Panel {
                         div().child(item.uses.to_string()).into_any_element(),
                     )),
             )
+    }
+
+    /// Le contenu de l'aperçu selon le Type d'élément : texte mis en forme, lien avec son
+    /// domaine, couleur avec sa pastille, sinon le texte brut.
+    fn render_content(&self, item: &Item, theme: &Theme) -> AnyElement {
+        match item.item_type {
+            ItemType::RichText => match self.rich_of(item) {
+                Some(styled) => styled_text(styled, item.is_excerpt()).into_any_element(),
+                None => div().child(preview_text(item)).into_any_element(),
+            },
+            ItemType::Link => match link_domain(&item.text) {
+                Some(domain) => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                svg()
+                                    .path(LINK_ICON)
+                                    .size(px(ICON_SIZE))
+                                    .flex_none()
+                                    .text_color(theme.ink_muted),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(domain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(theme.ink_muted)
+                            .child(preview_text(item).trim().to_owned()),
+                    )
+                    .into_any_element(),
+                None => div().child(preview_text(item)).into_any_element(),
+            },
+            ItemType::Color => match parse_color(&item.text) {
+                Some(color) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .size(px(SWATCH_SIZE))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.rule)
+                            .bg(to_hsla(color)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(item.text.trim().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(theme.ink_muted)
+                                    .child(color_values(color)),
+                            ),
+                    )
+                    .into_any_element(),
+                None => div().child(preview_text(item)).into_any_element(),
+            },
+            ItemType::Text => div().child(preview_text(item)).into_any_element(),
+        }
     }
 
     fn render_empty(&self, theme: &Theme) -> impl IntoElement {
@@ -547,6 +719,13 @@ impl Panel {
             .text_color(theme.ink_muted)
             .when(!self.content.items.is_empty(), |bar| {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
+                    // ⇧⏎ marche toujours, mais ne change rien sans mise en forme.
+                    .when(
+                        self.selected_item().is_some_and(|item| {
+                            item.item_type == ItemType::RichText && self.reveal.preview_shows(item)
+                        }),
+                        |bar| bar.child(hint("⇧⏎", "help.plain")),
+                    )
                     .child(hint("↑ ↓", "help.navigate"))
             })
             .when(
@@ -560,6 +739,7 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
+        self.load_rich_preview();
         let body = match self.selected_item() {
             None => div()
                 .flex_1()
@@ -597,6 +777,7 @@ impl Render for Panel {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::paste_selected))
+            .on_action(cx.listener(Self::paste_selected_plain))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
                 if this.reveal.mouse_moved() {
@@ -746,6 +927,101 @@ fn preview_text(item: &Item) -> String {
     }
 }
 
+/// L'aperçu mis en forme d'un texte enrichi : son RTF de préférence (Pages, TextEdit,
+/// Mail), sinon son HTML. `None` si aucun ne donne de texte.
+fn rich_preview(representations: &[Representation]) -> Option<rich::StyledText> {
+    let find = |uti: &str| representations.iter().find(|rep| rep.uti == uti);
+    let styled = find(RTF)
+        .map(|rep| rich::parse_rtf(&rep.data, PREVIEW_CHARS))
+        .filter(|styled| !styled.text.trim().is_empty())
+        .or_else(|| {
+            find(HTML)
+                .map(|rep| rich::parse_html(&String::from_utf8_lossy(&rep.data), PREVIEW_CHARS))
+        })?;
+    (!styled.text.trim().is_empty()).then_some(styled)
+}
+
+/// Le texte mis en forme, en gardant l'encre et la taille du Panneau.
+fn styled_text(styled: &rich::StyledText, excerpt: bool) -> StyledText {
+    let mut text = styled.text.clone();
+    if excerpt || text.chars().count() >= PREVIEW_CHARS {
+        text.push('…');
+    }
+    let highlights = styled.spans.iter().map(|(range, style)| {
+        let line = px(1.);
+        (
+            range.clone(),
+            HighlightStyle {
+                font_weight: style.bold.then_some(FontWeight::BOLD),
+                font_style: style.italic.then_some(FontStyle::Italic),
+                underline: style.underline.then_some(UnderlineStyle {
+                    thickness: line,
+                    ..Default::default()
+                }),
+                strikethrough: style.strike.then_some(StrikethroughStyle {
+                    thickness: line,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    });
+    StyledText::new(text).with_highlights(highlights.collect::<Vec<_>>())
+}
+
+/// Marque de Type d'élément au bout d'une ligne : icône du lien ou du texte enrichi,
+/// pastille d'une couleur ; rien pour du texte brut, le cas courant.
+fn type_mark(item: &Item, ink: Hsla, theme: &Theme) -> Option<AnyElement> {
+    let icon = |path: &'static str| {
+        svg()
+            .path(path)
+            .size(px(TYPE_MARK_SIZE))
+            .flex_none()
+            .text_color(ink)
+            .into_any_element()
+    };
+    match item.item_type {
+        ItemType::Text => None,
+        ItemType::RichText => Some(icon(RICH_TEXT_ICON)),
+        ItemType::Link => Some(icon(LINK_ICON)),
+        ItemType::Color => parse_color(&item.text).map(|color| {
+            div()
+                .size(px(TYPE_MARK_SIZE))
+                .flex_none()
+                .rounded(px(2.))
+                .border_1()
+                .border_color(theme.rule)
+                .bg(to_hsla(color))
+                .into_any_element()
+        }),
+    }
+}
+
+/// Libellé du Type d'élément, dans les faits de l'aperçu.
+fn type_label(item_type: ItemType) -> &'static str {
+    match item_type {
+        ItemType::Text => "type.text",
+        ItemType::RichText => "type.rich_text",
+        ItemType::Link => "type.link",
+        ItemType::Color => "type.color",
+    }
+}
+
+/// Les deux écritures d'une couleur : `#FF5733 · rgb(255, 87, 51)`.
+fn color_values(color: Rgba) -> String {
+    format!("{} · {}", color.hex(), color.css())
+}
+
+fn to_hsla(color: Rgba) -> Hsla {
+    gpui::Rgba {
+        r: f32::from(color.r) / 255.,
+        g: f32::from(color.g) / 255.,
+        b: f32::from(color.b) / 255.,
+        a: color.a,
+    }
+    .into()
+}
+
 /// Fenêtre du Panneau actuellement ouverte, s'il y en a une.
 pub type PanelWindow = WindowHandle<Panel>;
 
@@ -810,6 +1086,8 @@ mod tests {
             id: pasty_core::ItemId(1),
             text: "début".into(),
             byte_size: 6,
+            extra_size: 0,
+            item_type: ItemType::Text,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),
             last_copied_at: pasty_core::Timestamp(0),
@@ -819,5 +1097,45 @@ mod tests {
         assert_eq!(preview_text(&item), "début");
         item.byte_size = 60_000;
         assert_eq!(preview_text(&item), "début…");
+    }
+
+    #[test]
+    fn the_rich_preview_prefers_rtf_then_html() {
+        let rtf = Representation::new(RTF, br"{\rtf1 Le \b gras\b0}".to_vec());
+        let html = Representation::new(HTML, b"<i>autre</i>".to_vec());
+        let styled = rich_preview(&[html.clone(), rtf.clone()]).unwrap();
+        assert_eq!(styled.text, "Le gras");
+        assert_eq!(rich_preview(&[html.clone()]).unwrap().text, "autre");
+        // Un RTF illisible laisse la place au HTML ; rien de lisible : le texte brut.
+        let empty = Representation::new(RTF, br"{\rtf1 {\*\x}}".to_vec());
+        assert_eq!(rich_preview(&[empty.clone(), html]).unwrap().text, "autre");
+        assert_eq!(rich_preview(&[empty]), None);
+        assert_eq!(rich_preview(&[]), None);
+    }
+
+    #[test]
+    fn every_item_type_has_a_label_in_both_languages() {
+        for language in [pasty_core::Language::Fr, pasty_core::Language::En] {
+            let catalog = Catalog::load(language);
+            for item_type in [
+                ItemType::Text,
+                ItemType::RichText,
+                ItemType::Link,
+                ItemType::Color,
+            ] {
+                let key = type_label(item_type);
+                assert_ne!(catalog.t(key), key);
+            }
+            assert_ne!(catalog.t("help.plain"), "help.plain");
+            assert_ne!(catalog.t("preview.type"), "preview.type");
+        }
+    }
+
+    #[test]
+    fn colors_are_shown_in_both_notations() {
+        let color = parse_color("#FF5733").unwrap();
+        assert_eq!(color_values(color), "#FF5733 · rgb(255, 87, 51)");
+        let hsla = to_hsla(color);
+        assert!((hsla.a - 1.).abs() < 1e-6);
     }
 }

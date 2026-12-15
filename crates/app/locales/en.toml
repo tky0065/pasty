@@ -13,12 +13,14 @@
 "preview.copied" = "Last copied"
 "preview.size" = "Size"
 "preview.sensitive_hint" = "Sensitive item: hover over it or hold ⌥ to show it."
+"preview.type" = "Type"
 "preview.uses" = "Times copied"
 
 "help.navigate" = "Move"
 "help.reveal" = "Show"
 "help.close" = "Close"
 "help.paste" = "Paste"
+"help.plain" = "Plain text"
 "help.copy" = "Copy"
 
 "notice.before" = "Copied. Press"
@@ -75,3 +77,8 @@
 "size.kb" = "{n} KB"
 "size.mb" = "{n} MB"
 "size.gb" = "{n} GB"
+
+"type.text" = "Text"
+"type.rich_text" = "Rich text"
+"type.link" = "Link"
+"type.color" = "Color"
