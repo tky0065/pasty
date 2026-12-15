@@ -28,6 +28,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 sys-locale = "0.3"
 toml = "0.9"
 tempfile = "3"
+libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }
 
 [workspace.lints.rust]
