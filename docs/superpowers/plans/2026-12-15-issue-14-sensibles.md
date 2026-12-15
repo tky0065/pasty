@@ -1,6 +1,6 @@
 # Issue #14 — Éléments sensibles : capture, masquage et Rétention de 24 h
 
-> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** une copie marquée confidentielle par macOS ou l'app source (`org.nspasteboard.ConcealedType` / `TransientType`) est capturée comme Élément sensible ; le Panneau la masque (•••) dans la liste et l'aperçu tant qu'on ne la survole pas ou qu'on ne la révèle pas au clavier ; la recherche plein texte l'ignore ; la Rétention la supprime après 24 h sauf exemption ; la coller fonctionne normalement.
 
@@ -33,19 +33,23 @@
 ## Tasks
 
 ### Task 1 : core
-- [ ] `is_sensitive_marker(types)`, `Item::sensitive`, `Item::searchable_text`, recopie qui garde/prend le drapeau.
-- [ ] Rétention : `RetentionCandidate::sensitive`, `SENSITIVE_MAX_AGE_MS` = 24 h ; tests (plus de 24 h supprimé, épinglé gardé, à 24 h gardé, durée illimitée n'empêche pas).
+- [x] `is_sensitive_marker(types)`, `Item::sensitive`, `Item::searchable_text`, recopie qui garde/prend le drapeau.
+- [x] Rétention : `RetentionCandidate::sensitive`, `SENSITIVE_MAX_AGE_MS` = 24 h ; tests (plus de 24 h supprimé, épinglé gardé, à 24 h gardé, durée illimitée n'empêche pas).
 
 ### Task 2 : store
-- [ ] Schéma 4 + migration v3 → v4 (fichier) ; `capture_text(..., sensitive, ...)` ; `recent` lit le drapeau ; `use_for_paste` renvoie le texte et le drapeau ; Rétention de 24 h de bout en bout.
+- [x] Schéma 4 + migration v3 → v4 (fichier) ; `capture_text(..., sensitive, ...)` ; `recent` lit le drapeau ; `use_for_paste` renvoie le texte et le drapeau ; Rétention de 24 h de bout en bout.
 
 ### Task 3 : platform
-- [ ] `Copied::sensitive` lu depuis `NSPasteboard::types` ; `write_text(text, concealed)`.
+- [x] `Copied::sensitive` lu depuis `NSPasteboard::types` ; `write_text(text, concealed)`.
 
 ### Task 4 : app
-- [ ] État de révélation testable (`history::Reveal`), masquage liste/aperçu, survol, ⌥, indice d'aide, chaînes fr/en.
-- [ ] impeccable `audit` + `polish`, captures clair/sombre.
+- [x] État de révélation testable (`history::Reveal`), masquage liste/aperçu, survol, ⌥, indice d'aide, chaînes fr/en.
+- [x] impeccable `shape` (brief ci-dessus), craft-floor, `audit`/`polish` en interne ; capture en clair (masqué, Taille cachée). Survol, ⌥ et sombre : à vérifier à la main (voir plus bas).
 
 ## Revue et livraison
 
-- Implémentation : Claude Opus 5.5. Revue finale : modèle différent (voir reçu).
+- Base `origin/main` d44046f, branche `issue-14` ; commits ed1d1c9 (fonctionnalité) et 364c542 (constats de revue).
+- Implémentation : Claude Opus 5.5 (seul auteur). Revue : agent neuf sur Fable, « approve with fixes » sur ed1d1c9, puis « approve » sur 364c542.
+- Constats traités : survol actif seulement après un vrai mouvement de souris (sinon le secret s'affichait à l'ouverture sous un pointeur immobile) ; collage = copie pour les 24 h (décision documentée et testée) ; Taille masquée ; marqueur concealed écrit avant le texte ; `PRAGMA secure_delete`. Laissé : survol resté actif après un saut de défilement d'une seule image (mineur).
+- Contrôles verts : `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (core 31, store 31, app 29, platform 18, packaging 6), `git diff --check`.
+- Essai manuel restant (scénario 4) : vraie copie depuis 1Password ; survol d'une ligne et de l'aperçu ; ⌥ maintenu puis relâché ; ouverture du Panneau avec le pointeur déjà sur l'aperçu (doit rester masqué) ; mode sombre ; collage d'un Élément sensible.
