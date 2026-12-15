@@ -8,15 +8,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use pasty_core::{
-    AppSource, Exemption, ImageFiles, Item, ItemId, ItemKind, PasteFormat, Representation,
-    RetentionCandidate, RetentionPeriod, RetentionPolicy, Thumbnail, Timestamp,
-    content_fingerprint, detect_item_type, fingerprint, fingerprint_bytes, is_capturable,
-    items_to_delete, join_paths, keeps_binary, same_representations,
+    AppSource, Collection, CollectionId, Exemption, ImageFiles, Item, ItemId, ItemKind,
+    PasteFormat, Representation, RetentionCandidate, RetentionPeriod, RetentionPolicy, Thumbnail,
+    Timestamp, collection_name, content_fingerprint, detect_item_type, find_by_name, fingerprint,
+    fingerprint_bytes, is_capturable, items_to_delete, join_paths, keeps_binary,
+    same_representations,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Version du schéma que ce code sait lire et écrire.
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 /// Dossier des Représentations binaires, à côté de la base (ADR 0003).
 const BINARIES_DIR: &str = "binaries";
@@ -328,8 +329,8 @@ impl Store {
         Ok(Some(captured))
     }
 
-    /// Les Épingles puis les Éléments les plus récemment copiés, `limit` en tout, du
-    /// plus récent au plus ancien dans chaque groupe, avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
+    /// Les Épingles et les Éléments des Collections, puis les Éléments les plus
+    /// récemment copiés, `limit` en tout, du plus récent au plus ancien dans chaque groupe, avec au plus les `max_chars` premiers caractères de leur texte : le Panneau n'a
     /// pas besoin de tout lire pour s'ouvrir vite.
     pub fn recent(&self, limit: usize, max_chars: usize) -> Result<Vec<Item>> {
         // Les chemins d'un Élément fichier sont lus en entier : un chemin coupé ne
@@ -340,7 +341,7 @@ impl Store {
                          ELSE substr(items.text, 1, ?2) END,
                     items.byte_size, app_bundle_id, app_name, first_copied_at,
                     last_copied_at, uses, items.kind, sensitive, items.pinned_at IS NOT NULL,
-                    c.id, c.byte_size, c.width, c.height, t.id,
+                    items.collection_id, c.id, c.byte_size, c.width, c.height, t.id,
                     COALESCE((SELECT SUM(length(r.data)) FROM item_representations r
                               WHERE r.item_id = items.id), 0),
                     substr(ocr.text, 1, ?2)
@@ -350,24 +351,25 @@ impl Store {
              LEFT JOIN item_binaries t
                     ON t.item_id = items.id AND t.role = 'thumbnail'
              LEFT JOIN image_texts ocr ON ocr.item_id = items.id AND items.sensitive = 0
-             ORDER BY items.pinned_at IS NULL, last_copied_at DESC, items.id DESC LIMIT ?1",
+             ORDER BY items.pinned_at IS NULL AND items.collection_id IS NULL,
+                      last_copied_at DESC, items.id DESC LIMIT ?1",
         )?;
         let dir = self.binaries_dir.as_deref();
         let items = stmt
             .query_map(params![limit as i64, max_chars as i64], |row| {
                 let mut item = read_item(row)?;
-                item.extra_size = row.get::<_, i64>(16)?.max(0) as u64;
-                let content: Option<i64> = row.get(11)?;
+                item.extra_size = row.get::<_, i64>(17)?.max(0) as u64;
+                let content: Option<i64> = row.get(12)?;
                 if let (Some(dir), Some(content)) = (dir, content) {
                     item.image = Some(ImageFiles {
                         content: binary_path(dir, content),
-                        byte_size: row.get::<_, i64>(12)?.max(0) as u64,
+                        byte_size: row.get::<_, i64>(13)?.max(0) as u64,
                         thumbnail: row
-                            .get::<_, Option<i64>>(15)?
+                            .get::<_, Option<i64>>(16)?
                             .map(|id| binary_path(dir, id)),
-                        width: row.get::<_, Option<u32>>(13)?.unwrap_or(0),
-                        height: row.get::<_, Option<u32>>(14)?.unwrap_or(0),
-                        recognized_text: row.get::<_, Option<String>>(17)?.unwrap_or_default(),
+                        width: row.get::<_, Option<u32>>(14)?.unwrap_or(0),
+                        height: row.get::<_, Option<u32>>(15)?.unwrap_or(0),
+                        recognized_text: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
                     });
                 }
                 Ok(item)
@@ -736,6 +738,84 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Les Collections, dans l'ordre de leur création.
+    pub fn collections(&self) -> Result<Vec<Collection>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, name FROM collections ORDER BY created_at, id")?;
+        let collections = stmt
+            .query_map([], |row| {
+                Ok(Collection {
+                    id: CollectionId(row.get(0)?),
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(collections)
+    }
+
+    /// Crée la Collection nommée `name` (nom nettoyé par [`collection_name`]), ou
+    /// renvoie celle qui porte déjà ce nom, à la casse près. Un nom vide est refusé.
+    pub fn create_collection(&mut self, name: &str, now: Timestamp) -> Result<Collection> {
+        let Some(name) = collection_name(name) else {
+            anyhow::bail!("nom de Collection vide");
+        };
+        let tx = self.conn.transaction()?;
+        let existing = {
+            let mut stmt = tx.prepare_cached("SELECT id, name FROM collections")?;
+            stmt.query_map([], |row| {
+                Ok(Collection {
+                    id: CollectionId(row.get(0)?),
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if let Some(found) = find_by_name(&existing, &name) {
+            return Ok(found.clone());
+        }
+        tx.execute(
+            "INSERT INTO collections (name, created_at) VALUES (?1, ?2)",
+            params![name, now.0],
+        )?;
+        let collection = Collection {
+            id: CollectionId(tx.last_insert_rowid()),
+            name,
+        };
+        tx.commit()?;
+        Ok(collection)
+    }
+
+    /// Range l'Élément `item` dans la Collection `collection`, ce qui le retire de
+    /// celle où il était, ou le retire de toute Collection (`None`). Renvoie `false`
+    /// si l'Élément ou la Collection n'existent plus.
+    pub fn set_collection(
+        &mut self,
+        item: ItemId,
+        collection: Option<CollectionId>,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE items SET collection_id = ?2
+             WHERE id = ?1
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM collections WHERE id = ?2))",
+            params![item.0, collection.map(|id| id.0)],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Supprime la Collection `id` : ses Éléments restent dans l'Historique, de
+    /// nouveau soumis à la Rétention. Renvoie `false` si elle n'existait plus.
+    pub fn delete_collection(&mut self, id: CollectionId) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE items SET collection_id = NULL WHERE collection_id = ?1",
+            [id.0],
+        )?;
+        let deleted = tx.execute("DELETE FROM collections WHERE id = ?1", [id.0])?;
+        tx.commit()?;
+        Ok(deleted == 1)
+    }
+
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau). Renvoie `false`
     /// s'il n'existait plus.
     pub fn delete_item(&mut self, id: ItemId) -> Result<bool> {
@@ -997,7 +1077,7 @@ fn find_image(tx: &Transaction<'_>, dir: &Path, print: i64, bytes: &[u8]) -> Res
     ))?;
     let candidates = stmt
         .query_map(params![print, bytes.len() as i64], |row| {
-            Ok((read_item(row)?, row.get::<_, i64>(11)?))
+            Ok((read_item(row)?, row.get::<_, i64>(12)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (item, binary) in candidates {
@@ -1099,6 +1179,19 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             update.execute(params![kind.key(), id])?;
         }
     }
+    if version < 7 {
+        // Collections (#10). La colonne `items.collection_id` existe depuis la version
+        // 3, mais aucune Collection n'existait avant celle-ci.
+        tx.execute_batch(
+            "CREATE TABLE collections (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 created_at INTEGER NOT NULL
+             );
+             UPDATE items SET collection_id = NULL;
+             CREATE INDEX items_by_collection ON items (collection_id);",
+        )?;
+    }
     tx.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION],
@@ -1108,10 +1201,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 }
 
 const ITEM_COLUMNS: &str = "id, text, byte_size, app_bundle_id, app_name, first_copied_at, \
-     last_copied_at, uses, kind, sensitive, pinned_at IS NOT NULL";
+     last_copied_at, uses, kind, sensitive, pinned_at IS NOT NULL, collection_id";
 const ITEM_COLUMNS_QUALIFIED: &str = "items.id, items.text, items.byte_size, app_bundle_id, \
      app_name, first_copied_at, last_copied_at, uses, items.kind, sensitive, \
-     items.pinned_at IS NOT NULL";
+     items.pinned_at IS NOT NULL, items.collection_id";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let bundle_id: Option<String> = row.get(3)?;
@@ -1128,6 +1221,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         uses: row.get(7)?,
         sensitive: row.get(9)?,
         pinned: row.get(10)?,
+        collection: row.get::<_, Option<i64>>(11)?.map(CollectionId),
         extra_size: 0,
     })
 }
@@ -1485,11 +1579,9 @@ mod tests {
             .unwrap();
     }
 
-    fn put_in_collection(store: &Store, id: ItemId) {
-        store
-            .conn
-            .execute("UPDATE items SET collection_id = 7 WHERE id = ?1", [id.0])
-            .unwrap();
+    fn put_in_collection(store: &mut Store, id: ItemId) {
+        let collection = store.create_collection("Rangés", NOW).unwrap();
+        assert!(store.set_collection(id, Some(collection.id)).unwrap());
     }
 
     fn binary_rows(store: &Store) -> i64 {
@@ -1713,9 +1805,10 @@ mod tests {
         let collected = capture(&mut store, "k", 8);
         capture(&mut store, "x", 1);
         pin(&store, pinned);
-        put_in_collection(&store, collected);
+        put_in_collection(&mut store, collected);
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
-        assert_eq!(texts(&store), ["p", "k"]);
+        // Épingles et Collections sont lues ensemble, de la plus récente à la plus ancienne.
+        assert_eq!(texts(&store), ["k", "p"]);
     }
 
     #[test]
@@ -1729,7 +1822,7 @@ mod tests {
         capture(&mut store, "autre", 1);
         let plain = capture(&mut store, "simple", 0);
         pin(&store, pinned);
-        put_in_collection(&store, collected);
+        put_in_collection(&mut store, collected);
         let plain_file = store.attach_binary(plain, &[0; 8]).unwrap();
         let pinned_file = store.attach_binary(pinned, &[0; 8]).unwrap();
 
@@ -2273,6 +2366,8 @@ mod tests {
                  ALTER TABLE item_binaries DROP COLUMN width;
                  ALTER TABLE item_binaries DROP COLUMN height;
                  DROP TABLE item_representations;
+                 DROP INDEX items_by_collection;
+                 DROP TABLE collections;
                  UPDATE meta SET value = 3 WHERE key = 'schema_version';",
             )
             .unwrap();
@@ -2313,6 +2408,8 @@ mod tests {
                  ALTER TABLE item_binaries DROP COLUMN height;
                  UPDATE items SET sensitive = 1;
                  DROP TABLE item_representations;
+                 DROP INDEX items_by_collection;
+                 DROP TABLE collections;
                  UPDATE meta SET value = 4 WHERE key = 'schema_version';",
             )
             .unwrap();
@@ -2433,6 +2530,8 @@ mod tests {
              ALTER TABLE item_binaries DROP COLUMN width;
              ALTER TABLE item_binaries DROP COLUMN height;
              DROP TABLE item_representations;
+             DROP INDEX items_by_collection;
+             DROP TABLE collections;
              UPDATE meta SET value = 3 WHERE key = 'schema_version';",
         )
         .unwrap();
@@ -2686,6 +2785,8 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE item_representations;
              UPDATE items SET kind = 'text';
+             DROP INDEX items_by_collection;
+             DROP TABLE collections;
              UPDATE meta SET value = 5 WHERE key = 'schema_version';",
         )
         .unwrap();
@@ -2729,5 +2830,167 @@ mod tests {
         assert_eq!(sizes, [(HTML, 8), (RTF, 100)]);
         assert_eq!(heads[1].data, vec![b'r'; 100]);
         assert_eq!(store.representations(id).unwrap()[1].data.len(), 10_000);
+    }
+
+    fn collection_of(store: &Store, id: ItemId) -> Option<CollectionId> {
+        store
+            .recent(100, 100)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == id)
+            .unwrap()
+            .collection
+    }
+
+    #[test]
+    fn a_collection_is_created_once_per_name_and_kept() {
+        // Scénario 9 : le nom tapé crée la Collection si besoin.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.collections().unwrap().is_empty());
+        let signatures = store.create_collection("Signatures e-mail", NOW).unwrap();
+        assert_eq!(signatures.name, "Signatures e-mail");
+        let again = store
+            .create_collection("  signatures   E-MAIL\n", Timestamp(NOW.0 + 1))
+            .unwrap();
+        assert_eq!(again, signatures);
+        let addresses = store
+            .create_collection("Adresses", Timestamp(NOW.0 + 2))
+            .unwrap();
+        assert_ne!(addresses.id, signatures.id);
+        assert!(store.create_collection(" \n ", NOW).is_err());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.collections().unwrap(), [signatures, addresses]);
+    }
+
+    #[test]
+    fn putting_an_item_in_another_collection_moves_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = capture(&mut store, "Cordialement, Ana", 1);
+        let other = capture(&mut store, "autre", 0);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        let replies = store.create_collection("Réponses", NOW).unwrap().id;
+        assert_eq!(collection_of(&store, item), None);
+
+        assert!(store.set_collection(item, Some(signatures)).unwrap());
+        assert_eq!(collection_of(&store, item), Some(signatures));
+        assert!(store.set_collection(item, Some(replies)).unwrap());
+        assert_eq!(collection_of(&store, item), Some(replies));
+        assert_eq!(collection_of(&store, other), None);
+        // Une Collection inconnue est refusée, l'Élément reste où il était.
+        assert!(!store.set_collection(item, Some(CollectionId(99))).unwrap());
+        assert_eq!(collection_of(&store, item), Some(replies));
+        assert!(!store.set_collection(ItemId(99), Some(replies)).unwrap());
+        // Le retirer le rend à l'Historique normal.
+        assert!(store.set_collection(item, None).unwrap());
+        assert_eq!(collection_of(&store, item), None);
+    }
+
+    #[test]
+    fn a_recopied_item_stays_in_its_collection() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = capture(&mut store, "signature", 3);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        store.set_collection(item, Some(signatures)).unwrap();
+        assert_eq!(capture(&mut store, "signature", 0), item);
+        assert_eq!(collection_of(&store, item), Some(signatures));
+    }
+
+    #[test]
+    fn an_item_in_a_collection_survives_the_retention() {
+        let mut store = Store::open_in_memory().unwrap();
+        let kept = capture(&mut store, "rangé depuis six mois", 180);
+        capture(&mut store, "vieux", 40);
+        capture(&mut store, "récent", 1);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        store.set_collection(kept, Some(signatures)).unwrap();
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        // Les Éléments rangés sont lus d'abord.
+        assert_eq!(texts(&store), ["rangé depuis six mois", "récent"]);
+        assert_eq!(collection_of(&store, kept), Some(signatures));
+    }
+
+    #[test]
+    fn deleting_a_collection_returns_its_items_to_the_retention() {
+        // Scénario 9 : supprimer la Collection rend ses Éléments à l'Historique normal.
+        let mut store = Store::open_in_memory().unwrap();
+        let old = capture(&mut store, "rangé depuis six mois", 180);
+        let fresh = capture(&mut store, "rangé hier", 1);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        let replies = store.create_collection("Réponses", NOW).unwrap().id;
+        store.set_collection(old, Some(signatures)).unwrap();
+        store.set_collection(fresh, Some(signatures)).unwrap();
+
+        assert!(store.delete_collection(signatures).unwrap());
+        assert_eq!(texts(&store), ["rangé hier", "rangé depuis six mois"]);
+        assert_eq!(collection_of(&store, old), None);
+        assert_eq!(collection_of(&store, fresh), None);
+        assert_eq!(
+            store
+                .collections()
+                .unwrap()
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            [replies]
+        );
+        assert!(!store.set_collection(old, Some(signatures)).unwrap());
+        // De nouveau soumis à la Rétention : le plus vieux part.
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(texts(&store), ["rangé hier"]);
+        assert!(!store.delete_collection(signatures).unwrap());
+        // Le nom est de nouveau libre.
+        assert_ne!(
+            store.create_collection("Signatures", NOW).unwrap().id,
+            signatures
+        );
+    }
+
+    #[test]
+    fn items_of_collections_are_read_beyond_the_limit() {
+        let mut store = Store::open_in_memory().unwrap();
+        let old = capture(&mut store, "ancien rangé", 20);
+        capture(&mut store, "b", 2);
+        capture(&mut store, "c", 1);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        store.set_collection(old, Some(signatures)).unwrap();
+        let read: Vec<String> = store
+            .recent(2, 100)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(read, ["ancien rangé", "c"]);
+    }
+
+    #[test]
+    fn a_version_6_database_file_gets_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let id = capture(&mut store, "texte", 1);
+        // Ramène la base à la version 6, avec un reste de collection_id sans Collection.
+        store
+            .conn
+            .execute_batch(
+                "DROP INDEX items_by_collection;
+                 DROP TABLE collections;
+                 UPDATE items SET collection_id = 3;
+                 UPDATE meta SET value = 6 WHERE key = 'schema_version';",
+            )
+            .unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(collection_of(&store, id), None);
+        assert!(store.collections().unwrap().is_empty());
+        let collection = store.create_collection("Nouvelle", NOW).unwrap();
+        assert!(store.set_collection(id, Some(collection.id)).unwrap());
+        // Ni Rétention ni effacement ne le touchent.
+        assert_eq!(store.clear_history().unwrap(), 0);
+        assert_eq!(texts(&store), ["texte"]);
     }
 }

@@ -224,6 +224,7 @@ mod tests {
             image: None,
             byte_size: 3,
             extra_size: 0,
+            collection: None,
             app: None,
             first_copied_at: at,
             last_copied_at: at,

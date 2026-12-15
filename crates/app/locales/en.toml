@@ -136,3 +136,13 @@
 "action.pin" = "Pin"
 "action.unpin" = "Unpin"
 "action.delete" = "Delete"
+"action.add_to_collection" = "Add to Collection…"
+"action.move_to_collection" = "Move to Another Collection…"
+
+"collection.placeholder" = "Collection name"
+"collection.create" = "Create “{name}”"
+"collection.remove" = "Remove from “{name}”"
+"collection.none" = "Type a name to create your first collection."
+"collection.empty" = "Empty collection"
+"collection.empty_hint" = "⌘K then “Add to Collection…” files the selected item here. Filed items are never deleted automatically."
+"preview.collection" = "Collection"

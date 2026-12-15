@@ -136,3 +136,13 @@
 "action.pin" = "Épingler"
 "action.unpin" = "Désépingler"
 "action.delete" = "Supprimer"
+"action.add_to_collection" = "Ajouter à la collection…"
+"action.move_to_collection" = "Ranger dans une autre collection…"
+
+"collection.placeholder" = "Nom de la collection"
+"collection.create" = "Créer « {name} »"
+"collection.remove" = "Retirer de « {name} »"
+"collection.none" = "Tapez un nom pour créer votre première collection."
+"collection.empty" = "Collection vide"
+"collection.empty_hint" = "⌘K puis « Ajouter à la collection… » y range l'Élément sélectionné. Ce qui est rangé n'est jamais effacé automatiquement."
+"preview.collection" = "Collection"

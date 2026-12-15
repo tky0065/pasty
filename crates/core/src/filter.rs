@@ -1,10 +1,11 @@
-//! Les Filtres du Panneau : restreindre la liste à un Type d'élément ou aux Épingles.
+//! Les Filtres du Panneau : restreindre la liste à un Type d'élément, aux Épingles ou
+//! à une Collection.
 //! Ils se combinent avec la recherche : le Filtre choisit les candidats, la recherche
 //! les classe.
 
-use crate::{Item, ItemKind};
+use crate::{Collection, CollectionId, Item, ItemKind};
 
-/// Une restriction de la liste du Panneau. Les Collections (#10) s'y ajouteront.
+/// Une restriction de la liste du Panneau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Filter {
     /// Tout l'Historique.
@@ -17,10 +18,13 @@ pub enum Filter {
     Images,
     Files,
     Pinned,
+    /// Les Éléments rangés dans une Collection.
+    Collection(CollectionId),
 }
 
 impl Filter {
-    /// Les Filtres, dans l'ordre des pastilles.
+    /// Les Filtres fixes, dans l'ordre des pastilles ; les Collections les suivent
+    /// ([`chips`]).
     pub const ALL: [Filter; 6] = [
         Filter::All,
         Filter::Text,
@@ -30,7 +34,8 @@ impl Filter {
         Filter::Pinned,
     ];
 
-    /// Clé stable (libellé dans les catalogues de l'interface).
+    /// Clé stable (libellé dans les catalogues de l'interface). Une Collection
+    /// s'affiche sous son nom.
     pub fn key(self) -> &'static str {
         match self {
             Filter::All => "all",
@@ -39,6 +44,7 @@ impl Filter {
             Filter::Images => "images",
             Filter::Files => "files",
             Filter::Pinned => "pinned",
+            Filter::Collection(_) => "collection",
         }
     }
 
@@ -51,27 +57,44 @@ impl Filter {
             Filter::Images => item.kind == ItemKind::Image,
             Filter::Files => item.kind == ItemKind::File,
             Filter::Pinned => item.pinned,
+            Filter::Collection(id) => item.collection == Some(id),
         }
     }
 
-    /// Le Filtre suivant (⇥), en revenant au premier après le dernier.
-    pub fn next(self) -> Filter {
-        let at = self.position();
-        Filter::ALL[(at + 1) % Filter::ALL.len()]
+    /// Le Filtre suivant parmi les pastilles `chips` (⇥), en revenant au premier après
+    /// le dernier.
+    pub fn next(self, chips: &[Filter]) -> Filter {
+        let at = self.position(chips);
+        chips
+            .get((at + 1) % chips.len().max(1))
+            .copied()
+            .unwrap_or_default()
     }
 
-    /// Le Filtre précédent (⇧⇥), en revenant au dernier avant le premier.
-    pub fn previous(self) -> Filter {
-        let at = self.position();
-        Filter::ALL[(at + Filter::ALL.len() - 1) % Filter::ALL.len()]
+    /// Le Filtre précédent parmi les pastilles `chips` (⇧⇥), en revenant au dernier
+    /// avant le premier.
+    pub fn previous(self, chips: &[Filter]) -> Filter {
+        let at = self.position(chips);
+        let len = chips.len().max(1);
+        chips.get((at + len - 1) % len).copied().unwrap_or_default()
     }
 
-    fn position(self) -> usize {
-        Filter::ALL
-            .iter()
-            .position(|&filter| filter == self)
-            .unwrap_or(0)
+    fn position(self, chips: &[Filter]) -> usize {
+        chips.iter().position(|&filter| filter == self).unwrap_or(0)
     }
+}
+
+/// Les pastilles du Panneau : les Filtres fixes, puis une par Collection, dans l'ordre
+/// de `collections`.
+pub fn chips(collections: &[Collection]) -> Vec<Filter> {
+    Filter::ALL
+        .into_iter()
+        .chain(
+            collections
+                .iter()
+                .map(|collection| Filter::Collection(collection.id)),
+        )
+        .collect()
 }
 
 /// Les Éléments de `items` que montre le Panneau sous `filter`, par indice : les
@@ -118,6 +141,7 @@ mod tests {
             sensitive: false,
             pinned: false,
             extra_size: 0,
+            collection: None,
         }
     }
 
@@ -277,14 +301,84 @@ mod tests {
 
     #[test]
     fn filters_cycle_both_ways() {
+        let fixed = chips(&[]);
+        assert_eq!(fixed, Filter::ALL);
         let mut filter = Filter::All;
         for expected in &Filter::ALL[1..] {
-            filter = filter.next();
+            filter = filter.next(&fixed);
             assert_eq!(filter, *expected);
         }
-        assert_eq!(filter.next(), Filter::All);
-        assert_eq!(Filter::All.previous(), Filter::Pinned);
-        assert_eq!(Filter::Text.previous(), Filter::All);
+        assert_eq!(filter.next(&fixed), Filter::All);
+        assert_eq!(Filter::All.previous(&fixed), Filter::Pinned);
+        assert_eq!(Filter::Text.previous(&fixed), Filter::All);
+    }
+
+    fn collections() -> Vec<Collection> {
+        [(4, "Signatures e-mail"), (2, "Adresses")]
+            .into_iter()
+            .map(|(id, name)| Collection {
+                id: CollectionId(id),
+                name: name.into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collections_follow_the_fixed_filters_and_cycle_with_them() {
+        let chips = chips(&collections());
+        let signatures = Filter::Collection(CollectionId(4));
+        let addresses = Filter::Collection(CollectionId(2));
+        assert_eq!(chips.len(), Filter::ALL.len() + 2);
+        assert_eq!(&chips[..Filter::ALL.len()], &Filter::ALL);
+        assert_eq!(&chips[Filter::ALL.len()..], &[signatures, addresses]);
+        assert_eq!(Filter::Pinned.next(&chips), signatures);
+        assert_eq!(addresses.next(&chips), Filter::All);
+        assert_eq!(Filter::All.previous(&chips), addresses);
+        // Une Collection disparue renvoie au début.
+        let gone = Filter::Collection(CollectionId(9));
+        assert_eq!(gone.next(&chips), Filter::Text);
+        assert_eq!(Filter::All.next(&[]), Filter::All);
+    }
+
+    #[test]
+    fn a_collection_filter_keeps_only_its_items() {
+        let mut items = history();
+        items[0].collection = Some(CollectionId(4));
+        items[3].collection = Some(CollectionId(4));
+        items[4].collection = Some(CollectionId(2));
+        let signatures = Filter::Collection(CollectionId(4));
+        assert_eq!(passing(signatures, &items), vec![0, 3]);
+        assert_eq!(
+            passing(Filter::Collection(CollectionId(2)), &items),
+            vec![4]
+        );
+        assert!(passing(Filter::Collection(CollectionId(7)), &items).is_empty());
+        // Rangé, un Élément garde son Type pour les autres Filtres.
+        assert!(Filter::Files.matches(&items[3]));
+        // Épinglé et rangé, il passe en tête de sa Collection.
+        assert_eq!(listed(&items, Filter::Collection(CollectionId(2))), vec![4]);
+        items[3].pinned = true;
+        assert_eq!(listed(&items, signatures), vec![3, 0]);
+    }
+
+    #[test]
+    fn a_sensitive_item_in_a_collection_is_listed_but_never_searched() {
+        use crate::{Index, Query};
+        let mut items = history();
+        items[0].collection = Some(CollectionId(4));
+        items[0].sensitive = true;
+        let texts: Vec<String> = items
+            .iter()
+            .map(|item| item.searchable_text().unwrap_or_default().into_owned())
+            .collect();
+        let index = Index::new(texts.iter().map(String::as_str));
+        let signatures = Filter::Collection(CollectionId(4));
+        assert_eq!(listed(&items, signatures), vec![0]);
+        assert!(
+            Query::new("Bonjour")
+                .rank_among(&index, listed(&items, signatures))
+                .is_empty()
+        );
     }
 
     #[test]
