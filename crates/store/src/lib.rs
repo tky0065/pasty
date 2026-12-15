@@ -275,12 +275,13 @@ impl Store {
                          ELSE substr(items.text, 1, ?2) END,
                     items.byte_size, app_bundle_id, app_name, first_copied_at,
                     last_copied_at, uses, items.kind, sensitive,
-                    c.id, c.byte_size, c.width, c.height, t.id
+                    c.id, c.byte_size, c.width, c.height, t.id, substr(r.text, 1, ?2)
              FROM items
              LEFT JOIN item_binaries c
                     ON c.item_id = items.id AND c.role = 'content' AND items.kind = 'image'
              LEFT JOIN item_binaries t
                     ON t.item_id = items.id AND t.role = 'thumbnail'
+             LEFT JOIN image_texts r ON r.item_id = items.id
              ORDER BY last_copied_at DESC, items.id DESC LIMIT ?1",
         )?;
         let dir = self.binaries_dir.as_deref();
@@ -297,6 +298,7 @@ impl Store {
                             .map(|id| binary_path(dir, id)),
                         width: row.get::<_, Option<u32>>(12)?.unwrap_or(0),
                         height: row.get::<_, Option<u32>>(13)?.unwrap_or(0),
+                        recognized_text: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
                     });
                 }
                 Ok(item)
@@ -512,6 +514,43 @@ impl Store {
         Ok(images)
     }
 
+    /// La prochaine image dont il faut lire le texte (OCR), avec son fichier : la plus
+    /// récemment copiée parmi celles jamais lues, pour que la dernière copie soit
+    /// cherchable vite, même avec des images en attente depuis le lancement. Jamais un
+    /// Élément sensible.
+    pub fn next_image_to_read(&self) -> Result<Option<(ItemId, PathBuf)>> {
+        let Some(dir) = self.binaries_dir.as_deref() else {
+            return Ok(None);
+        };
+        let next = self
+            .conn
+            .prepare_cached(
+                "SELECT c.item_id, c.id FROM item_binaries c
+                 JOIN items ON items.id = c.item_id
+                 WHERE c.role = 'content' AND items.kind = 'image' AND items.sensitive = 0
+                   AND NOT EXISTS (SELECT 1 FROM image_texts r WHERE r.item_id = c.item_id)
+                 ORDER BY items.last_copied_at DESC, items.id DESC LIMIT 1",
+            )?
+            .query_row([], |row| {
+                Ok((ItemId(row.get(0)?), binary_path(dir, row.get(1)?)))
+            })
+            .optional()?;
+        Ok(next)
+    }
+
+    /// Enregistre le texte lu dans l'image `item` (vide si elle n'en contient pas, ou si
+    /// elle n'a pas pu être lue : elle ne sera pas relue). Sans effet si l'Élément a
+    /// disparu entre-temps ou est devenu sensible pendant la lecture.
+    pub fn set_recognized_text(&mut self, item: ItemId, text: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO image_texts (item_id, text)
+             SELECT id, ?2 FROM items WHERE id = ?1 AND kind = 'image' AND sensitive = 0
+             ON CONFLICT (item_id) DO UPDATE SET text = excluded.text",
+            params![item.0, text],
+        )?;
+        Ok(())
+    }
+
     /// Chemins des fichiers binaires de l'Élément `item`.
     pub fn binary_paths(&self, item: ItemId) -> Result<Vec<PathBuf>> {
         let Some(dir) = self.binaries_dir.as_deref() else {
@@ -658,6 +697,15 @@ impl Store {
              INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1);",
         )?;
         migrate(&mut conn)?;
+        // Texte lu dans les images (#11). Une table à part, créée si elle manque, plutôt
+        // qu'une nouvelle version du schéma : elle ne touche à aucune table existante, et
+        // une ligne n'existe que pour une image déjà lue (texte vide si elle n'en a pas).
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS image_texts (
+                 item_id INTEGER PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
+                 text TEXT NOT NULL
+             );",
+        )?;
         Ok(Store { conn, binaries_dir })
     }
 }
@@ -763,6 +811,10 @@ fn upsert(
                     item.id.0,
                 ],
             )?;
+            if item.sensitive {
+                // Le texte lu dans une image devenue sensible ne doit plus être trouvé.
+                tx.execute("DELETE FROM image_texts WHERE item_id = ?1", [item.id.0])?;
+            }
             Captured {
                 id: item.id,
                 is_new: false,
@@ -1521,6 +1573,142 @@ mod tests {
             )
             .unwrap()
             .unwrap()
+    }
+
+    fn image_text_rows(store: &Store) -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM image_texts", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn capture_sensitive_png(store: &mut Store, bytes: &[u8], at: i64) -> Captured {
+        store
+            .capture_image(
+                &NewImage {
+                    bytes,
+                    uti: "public.png",
+                    thumbnail: None,
+                    text: "",
+                    sensitive: true,
+                },
+                None,
+                Timestamp(at),
+            )
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn images_are_read_newest_first_then_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let older = capture_png(&mut store, &png(1), 1_000);
+        let newer = capture_png(&mut store, &png(2), 2_000);
+        capture(&mut store, "un texte", 0);
+
+        let (id, file) = store.next_image_to_read().unwrap().unwrap();
+        assert_eq!(id, newer.id);
+        assert_eq!(std::fs::read(file).unwrap(), png(2));
+        store
+            .set_recognized_text(newer.id, "Facture n° 118")
+            .unwrap();
+        assert_eq!(store.next_image_to_read().unwrap().unwrap().0, older.id);
+        // Une image sans texte est lue une fois, pas à chaque lancement.
+        store.set_recognized_text(older.id, "").unwrap();
+        assert_eq!(store.next_image_to_read().unwrap(), None);
+
+        let items = store.recent(10, 100).unwrap();
+        let read = items.iter().find(|item| item.id == newer.id).unwrap();
+        assert_eq!(
+            read.image.as_ref().unwrap().recognized_text,
+            "Facture n° 118"
+        );
+        assert_eq!(read.searchable_text().as_deref(), Some("Facture n° 118"));
+        let blank = items.iter().find(|item| item.id == older.id).unwrap();
+        assert_eq!(blank.image.as_ref().unwrap().recognized_text, "");
+    }
+
+    #[test]
+    fn the_text_read_survives_a_restart_and_is_cut_like_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let image = capture_png(&mut store, &png(1), 1_000);
+        store.set_recognized_text(image.id, "Facture 2026").unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.next_image_to_read().unwrap(), None);
+        let item = &store.recent(10, 7).unwrap()[0];
+        assert_eq!(item.image.as_ref().unwrap().recognized_text, "Facture");
+    }
+
+    #[test]
+    fn a_sensitive_image_is_never_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let secret = capture_sensitive_png(&mut store, &png(1), 1_000);
+        assert_eq!(store.next_image_to_read().unwrap(), None);
+        // Même si la lecture avait commencé avant qu'il devienne sensible.
+        store.set_recognized_text(secret.id, "Code 123456").unwrap();
+        assert_eq!(image_text_rows(&store), 0);
+        assert_eq!(store.recent(10, 100).unwrap()[0].searchable_text(), None);
+    }
+
+    #[test]
+    fn an_image_recopied_as_sensitive_loses_the_text_read_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let image = capture_png(&mut store, &png(1), 1_000);
+        store.set_recognized_text(image.id, "Code 123456").unwrap();
+        let again = capture_sensitive_png(&mut store, &png(1), 2_000);
+        assert_eq!(again.id, image.id);
+        assert_eq!(image_text_rows(&store), 0);
+        assert_eq!(store.next_image_to_read().unwrap(), None);
+        let item = &store.recent(10, 100).unwrap()[0];
+        assert!(item.sensitive);
+        assert_eq!(item.image.as_ref().unwrap().recognized_text, "");
+    }
+
+    #[test]
+    fn only_images_receive_a_text_read() {
+        let mut store = Store::open_in_memory().unwrap();
+        let text = capture(&mut store, "bonjour", 0);
+        store.set_recognized_text(text, "autre chose").unwrap();
+        store.set_recognized_text(ItemId(999), "rien").unwrap();
+        assert_eq!(image_text_rows(&store), 0);
+        assert_eq!(store.next_image_to_read().unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_or_clearing_removes_the_text_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let first = capture_png(&mut store, &png(1), 1_000);
+        let second = capture_png(&mut store, &png(2), 2_000);
+        store.set_recognized_text(first.id, "Facture").unwrap();
+        store.set_recognized_text(second.id, "Devis").unwrap();
+        assert!(store.delete_item(first.id).unwrap());
+        assert_eq!(image_text_rows(&store), 1);
+        store.clear_history().unwrap();
+        assert_eq!(image_text_rows(&store), 0);
+    }
+
+    #[test]
+    fn images_kept_before_text_reading_existed_are_read_after_an_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let image = capture_png(&mut store, &png(1), 1_000);
+        // Une base d'avant #11 : même version de schéma, sans la table.
+        store.conn.execute_batch("DROP TABLE image_texts;").unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.next_image_to_read().unwrap().unwrap().0, image.id);
+        assert_eq!(store.recent(10, 100).unwrap()[0].id, image.id);
     }
 
     #[test]
