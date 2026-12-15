@@ -188,14 +188,16 @@ fn hover(slot: &mut Option<ItemId>, id: ItemId, hovered: bool) {
 mod tests {
     use super::*;
     use chrono::NaiveTime;
-    use pasty_core::{ItemId, Timestamp};
+    use pasty_core::{ItemId, ItemKind, Timestamp};
 
     fn item(day: u32) -> Item {
         let date = NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
         let at = Timestamp::from_local(date, NaiveTime::from_hms_opt(12, 0, 0).unwrap()).unwrap();
         Item {
             id: ItemId(day.into()),
+            kind: ItemKind::Text,
             text: format!("t{day}"),
+            image: None,
             byte_size: 3,
             app: None,
             first_copied_at: at,

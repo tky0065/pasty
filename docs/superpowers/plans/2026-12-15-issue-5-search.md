@@ -81,3 +81,10 @@ Verdict de la première passe : « Prêt après corrections ».
 - **Mineurs corrigés :** occurrence exacte comparée à l'espacée (un « amdp » ne fait plus baisser « mot de passe ») ; index sans table d'offsets (seul le surlignage la construit) ; pas de recherche pendant une composition ; requête bornée et champ rogné ; benchmark qui asserte aussi la requête entière.
 - **Contre-revue (fable, commit 0e16af5) :** « Prêt à intégrer », corrections confirmées, aucune régression. Remarques mineures restantes : disposition lue au lancement seulement ; champ rogné sans défilement horizontal (curseur invisible au-delà d'environ 100 caractères) ; composition tronquée au plafond de 200 caractères qui n'émet rien (sans effet visible). Essai AZERTY réel toujours requis.
 - **Mineurs différés :** retour arrière sans réutilisation des résultats (classement complet, dans le budget) ; édition par point de code (pas de ⌥←/⌥⌫ ni de clic pour placer le curseur) ; texte en NFD (accents combinants non ignorés) ; ⌘⌫ sans confirmation alors que macOS l'emploie pour effacer la ligne (décision produit) ; index reconstruit sur le thread principal si la première frappe précède sa construction ; `PASTY_SEARCH` actif en release ; liaisons d'équivalents figées à la disposition du lancement.
+
+## Fusion de #7 (images et fichiers)
+- origin/main (f0b935c) fusionné dans `issue-5` : schéma 5, `ItemKind`, aperçu agrandi.
+- Espace : la liaison du Panneau laisse passer la frappe (`cx.propagate()`) dès que le champ contient du texte, pour y taper une espace ; champ vide, elle agrandit l'aperçu. L'indice `espace Agrandir` disparaît alors de la barre d'aide.
+- Aperçu agrandi : le champ cède la place au libellé de l'Élément, le focus passe au Panneau puis revient au champ en réduisant (Espace, Échap, ou suppression du dernier résultat).
+- Lignes d'image et de fichiers : libellé de #7 sans surlignage ; texte : résumé surligné. L'aperçu texte, agrandi ou non, garde les correspondances en semi-gras sur fond `key`.
+- Essais manuels restants ajoutés : Espace avec et sans texte dans le champ, composition IME suivie d'Espace, aperçu agrandi puis retour au champ avec la requête intacte.

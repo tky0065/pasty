@@ -19,7 +19,7 @@ gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"]
 tray-icon = "0.28"
 global-hotkey = "0.11"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep", "NSPasteboardItem"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSGeometry", "NSURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
 smappservice-rs = "0.1"
@@ -29,6 +29,7 @@ sys-locale = "0.3"
 toml = "0.9"
 tempfile = "3"
 libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

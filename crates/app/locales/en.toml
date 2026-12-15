@@ -2,11 +2,17 @@
 "menu.quit" = "Quit"
 
 "panel.empty" = "Nothing copied yet"
-"panel.empty_hint" = "Copy some text in any app: it will show up here, ready to find again."
+"panel.empty_hint" = "Copy text, an image or a file in any app: it will show up here, ready to find again."
 "panel.blank" = "Spaces only"
 "panel.unavailable" = "History unavailable"
 "panel.unavailable_hint" = "pasty could not open its storage, so nothing you copy is kept for now. Quitting and reopening pasty may help."
 "panel.unknown_app" = "Unknown app"
+"panel.image" = "Image"
+"panel.image_size" = "Image {width} × {height}"
+"panel.files_one_more" = "{name} and 1 more"
+"panel.more_files" = "and {n} more"
+"panel.more_files_one" = "and 1 more"
+"panel.files_more" = "{name} and {n} more"
 
 "search.placeholder" = "Search history"
 "search.result" = "{n} result"
@@ -19,6 +25,9 @@
 "preview.size" = "Size"
 "preview.sensitive_hint" = "Sensitive item: hover over it or hold ⌥ to show it."
 "preview.uses" = "Times copied"
+"preview.dimensions" = "Dimensions"
+"preview.file_missing" = "Not found on this Mac"
+"preview.image_missing" = "Image not found on this Mac"
 
 "help.navigate" = "Move"
 "help.reveal" = "Show"
@@ -27,6 +36,9 @@
 "help.copy" = "Copy"
 "help.paste_nth" = "Paste by position"
 "help.delete" = "Delete"
+"help.enlarge" = "Enlarge"
+"help.shrink" = "Shrink"
+"key.space" = "space"
 
 "notice.before" = "Copied. Press"
 "notice.after" = "to paste."
