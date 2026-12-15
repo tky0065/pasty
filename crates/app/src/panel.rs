@@ -13,6 +13,7 @@
 //! maintient pas ⌥ ([`Reveal`]) ; la recherche ne lit jamais son texte.
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::HashMap,
     ops::Range,
@@ -291,7 +292,7 @@ impl Panel {
         let texts: Vec<String> = content
             .items
             .iter()
-            .map(|item| searchable(item).to_owned())
+            .map(|item| searchable(item).into_owned())
             .collect();
         cx.spawn(async move |panel, cx| {
             let index = cx
@@ -366,9 +367,7 @@ impl Panel {
             self.visible = (0..items.len()).collect();
             self.rows = Rows::by_day(items, self.content.today);
         } else {
-            let index = self
-                .index
-                .get_or_insert_with(|| Index::new(items.iter().map(searchable)));
+            let index = self.index.get_or_insert_with(|| search_index(items));
             self.visible = match candidates {
                 Some(candidates) => self.query.rank_among(index, candidates),
                 None => self.query.rank(index),
@@ -628,13 +627,14 @@ impl Panel {
             .and_then(|&index| self.content.items.get(index))
     }
 
-    /// Plages à surligner dans le texte de `item` pour la recherche en cours ; aucune
-    /// pour un Élément sensible, que la recherche ne lit pas.
+    /// Plages à surligner dans le texte affiché de `item` pour la recherche en cours ;
+    /// aucune pour un Élément sensible, que la recherche ne lit pas. Le texte lu dans
+    /// une image n'est pas affiché : il n'a rien à surligner.
     fn highlights(&self, item: &Item) -> Vec<Range<usize>> {
-        match item.searchable_text() {
-            Some(text) if !self.query.is_empty() => self.query.highlights(text),
-            _ => Vec::new(),
+        if self.query.is_empty() || item.searchable_text().is_none() {
+            return Vec::new();
         }
+        self.query.highlights(&item.text)
     }
 
     fn render_row(
@@ -1602,10 +1602,16 @@ pub fn keycap(label: impl Into<SharedString>, theme: &Theme) -> Div {
         .child(label.into())
 }
 
-/// Texte où la recherche peut chercher : vide pour un Élément sensible, qu'on ne doit
-/// jamais retrouver en tapant une partie du secret.
-fn searchable(item: &Item) -> &str {
+/// Texte où la recherche peut chercher (avec celui lu dans une image) : vide pour un
+/// Élément sensible, qu'on ne doit jamais retrouver en tapant une partie du secret.
+fn searchable(item: &Item) -> Cow<'_, str> {
     item.searchable_text().unwrap_or_default()
+}
+
+/// Index de recherche de ces Éléments, dans leur ordre.
+fn search_index(items: &[Item]) -> Index {
+    let texts: Vec<Cow<'_, str>> = items.iter().map(searchable).collect();
+    Index::new(texts.iter().map(|text| text.as_ref()))
 }
 
 /// Élément affiché à la place `n` (⌘n, à partir de 1).
@@ -1890,6 +1896,7 @@ mod tests {
             thumbnail: None,
             width: 640,
             height: 480,
+            recognized_text: String::new(),
         });
         assert_eq!(item_label(&item, &catalog), "Image 640 × 480");
         item.kind = ItemKind::Text;
@@ -1966,9 +1973,41 @@ mod tests {
             item("motdepasse123", true),
             item("motdepasse du wifi", false),
         ];
-        let index = Index::new(items.iter().map(searchable));
+        let index = search_index(&items);
         assert_eq!(Query::new("motdepasse").rank(&index), vec![1]);
         assert_eq!(searchable(&items[0]), "");
+    }
+
+    #[test]
+    fn an_image_is_found_by_the_text_read_in_it_unless_it_is_sensitive() {
+        let image = |recognized: &str, sensitive| Item {
+            id: pasty_core::ItemId(1),
+            kind: ItemKind::Image,
+            text: String::new(),
+            image: Some(ImageFiles {
+                content: "/tmp/1.bin".into(),
+                byte_size: 10,
+                thumbnail: None,
+                width: 640,
+                height: 480,
+                recognized_text: recognized.into(),
+            }),
+            byte_size: 0,
+            extra_size: 0,
+            app: None,
+            first_copied_at: pasty_core::Timestamp(0),
+            last_copied_at: pasty_core::Timestamp(0),
+            uses: 1,
+            sensitive,
+        };
+        let items = [
+            image("Code de vérification 123456 facture", true),
+            image("Réunion de lundi", false),
+            image("FACTURE n° 2026-118\nTotal : 42,00 EUR", false),
+        ];
+        let index = search_index(&items);
+        assert_eq!(Query::new("facture").rank(&index), vec![2]);
+        assert_eq!(Query::new("123456").rank(&index), Vec::<usize>::new());
     }
 
     #[test]

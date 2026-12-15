@@ -31,9 +31,9 @@ use pasty_core::{
 };
 use pasty_platform::{
     Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
-    PlatformEvent, PreviousApp, Shortcut, confirm,
+    PlatformEvent, PreviousApp, Shortcut, confirm, recognize_text,
 };
-use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
+use pasty_store::{CopiedText, ImageToRead, NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
@@ -43,6 +43,12 @@ use crate::{
 
 /// Intervalle entre deux lectures du presse-papiers : macOS ne signale pas les copies.
 const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
+
+/// Attente avant de chercher à nouveau une image à lire, quand toutes l'ont été.
+const TEXT_READING_POLL: Duration = Duration::from_secs(1);
+
+/// Attente avant de relire une image dont le texte n'a pas pu être enregistré.
+const TEXT_READING_RETRY: Duration = Duration::from_secs(60);
 
 /// Intervalle entre deux passages de la Rétention, après celui du lancement.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -160,6 +166,30 @@ impl History {
             && let Err(error) = store.set_thumbnail(id, thumbnail)
         {
             eprintln!("pasty : vignette non enregistrée : {error:#}");
+        }
+    }
+
+    /// La prochaine image dont lire le texte (OCR) ; jamais un Élément sensible.
+    fn next_image_to_read(&self) -> Option<ImageToRead> {
+        let store = self.store.as_ref()?;
+        store
+            .next_image_to_read()
+            .inspect_err(|error| eprintln!("pasty : images à lire introuvables : {error:#}"))
+            .ok()
+            .flatten()
+    }
+
+    /// Enregistre le texte lu dans l'image `image`. Renvoie `false` en cas d'échec.
+    fn save_recognized_text(&mut self, image: &ImageToRead, text: &str) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        match store.set_recognized_text(image, text) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("pasty : texte de l'image non enregistré : {error:#}");
+                false
+            }
         }
     }
 
@@ -391,6 +421,11 @@ fn main() {
                 async move |cx| capture_loop(history, cx).await
             })
             .detach();
+            cx.spawn({
+                let history = history.clone();
+                async move |cx| text_reading_loop(history, cx).await
+            })
+            .detach();
             cx.spawn(async move |cx| {
                 // Garder le raccourci vivant aussi longtemps que l'app ; l'icône vit dans
                 // la boucle, qui la met à jour.
@@ -421,6 +456,37 @@ async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
             if let Some(made) = made {
                 history.borrow_mut().save_thumbnail(id, &made);
             }
+        }
+    }
+}
+
+/// Lit le texte des images (OCR local, Vision) pour la recherche, une à la fois et
+/// hors du thread principal, qui ne fait que lire et écrire la base : la plus récente
+/// d'abord, puis celles gardées avant le lancement. Une image illisible reçoit un texte
+/// vide et n'est pas relue.
+async fn text_reading_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
+    loop {
+        let next = history.borrow().next_image_to_read();
+        let Some(image) = next else {
+            cx.background_executor().timer(TEXT_READING_POLL).await;
+            continue;
+        };
+        let content = image.file.clone();
+        let text = cx
+            .background_executor()
+            .spawn(async move {
+                std::fs::read(&content)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| recognize_text(&bytes))
+                    .unwrap_or_else(|error| {
+                        eprintln!("pasty : texte de l'image illisible : {error:#}");
+                        String::new()
+                    })
+            })
+            .await;
+        if !history.borrow_mut().save_recognized_text(&image, &text) {
+            // Ne pas relire la même image en boucle tant que la base refuse.
+            cx.background_executor().timer(TEXT_READING_RETRY).await;
         }
     }
 }
