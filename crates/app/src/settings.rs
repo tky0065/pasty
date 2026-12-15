@@ -118,8 +118,19 @@ pub fn shortcut_from_keystroke(
         (Some(c), None) => Key::new(c),
         _ => None,
     };
-    let place = pressed.and_then(|pressed| pressed.key);
-    let (Some(key), Some(label)) = (place.or(typed), typed.or(place)) else {
+    // Sans événement natif (essais), la lettre tapée tient lieu de position. Sinon la
+    // position doit être une lettre ou un chiffre (le M d'un AZERTY est à la place du
+    // « ; » : refusé), et la touche doit porter une lettre ou un chiffre, sauf un
+    // chiffre dont ⇧ a changé le caractère (⇧1 donne « ! »).
+    let (key, label) = match pressed {
+        None => (typed, typed),
+        Some(pressed) => match (pressed.key, typed) {
+            (Some(place), Some(typed)) => (Some(place), Some(typed)),
+            (Some(place), None) if place.as_char().is_ascii_digit() => (Some(place), Some(place)),
+            _ => (None, None),
+        },
+    };
+    let (Some(key), Some(label)) = (key, label) else {
         return Err(ShortcutProblem::Key);
     };
     let shortcut = Shortcut::new(modifiers, key, label);
@@ -295,6 +306,7 @@ impl Settings {
         }
         self.launch_at_login = launch_at_login();
         self.retention = self.backend.retention();
+        self.retention_failed = false;
         self.history_size = self.backend.history_size();
         self.collections = self.backend.collections();
         if let Some(renaming) = &self.renaming
@@ -925,6 +937,11 @@ mod tests {
             pressed("cmd-!", '1', true),
             Ok(Shortcut::parse("cmd+shift+1").unwrap())
         );
+        // AZERTY : le M est à la place du « ; » d'un clavier QWERTY, que macOS ne
+        // peut pas surveiller ici ; et la touche « , » (place du M) ne porte pas de
+        // lettre : les deux sont refusées plutôt que d'enregistrer une autre touche.
+        assert_eq!(pressed("cmd-shift-m", ';', true), Err(ShortcutProblem::Key));
+        assert_eq!(pressed("cmd-shift-,", 'm', true), Err(ShortcutProblem::Key));
         // Une touche sans lettre ni chiffre reste refusée.
         assert_eq!(
             shortcut_from_keystroke(

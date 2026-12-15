@@ -216,7 +216,7 @@ impl History {
     /// Le raccourci global choisi dans les Réglages, s'il y en a un de lisible.
     fn saved_shortcut(&self) -> Option<Shortcut> {
         let text = self.store.as_ref()?.shortcut().ok()??;
-        let shortcut = Shortcut::parse(&text);
+        let shortcut = Shortcut::parse(&text).filter(|shortcut| shortcut.is_usable());
         if shortcut.is_none() {
             eprintln!("pasty : raccourci enregistré illisible ({text}), ⇧⌘V à la place");
         }
