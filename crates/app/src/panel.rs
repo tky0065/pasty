@@ -14,9 +14,10 @@ use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Duration};
 use chrono::NaiveDate;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, Div, Entity, FontWeight, HighlightStyle, Image,
-    KeyBinding, ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent,
-    SharedString, StyledText, Subscription, Window, WindowBounds, WindowHandle, WindowId,
-    WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
+    KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset, ListState, Modifiers,
+    ModifiersChangedEvent, MouseMoveEvent, SharedString, StyledText, Subscription, Window,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list,
+    prelude::*, px, size,
 };
 use pasty_core::{Index, Item, ItemId, Query};
 use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
@@ -137,12 +138,21 @@ impl Panel {
         const DIGITS: [&str; 9] = [
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
         ];
-        cx.bind_keys(
-            DIGITS
-                .iter()
-                .zip(1..)
-                .map(|(keys, n)| KeyBinding::new(keys, PasteNth(n), Some(KEY_CONTEXT))),
-        );
+        // Deux liaisons par chiffre : la touche « 1 » telle quelle (QWERTY), et son
+        // équivalent dans la disposition du clavier au lancement. En AZERTY, ⌘ + la
+        // touche du 1 donne « ⌘& » : l'équivalent la rattache à ⌘1.
+        let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
+            .ok()
+            .map(Rc::new);
+        let mut digits = Vec::new();
+        for (keys, n) in DIGITS.iter().zip(1..) {
+            digits.push(KeyBinding::new(keys, PasteNth(n), Some(KEY_CONTEXT)));
+            match KeyBinding::load(keys, Box::new(PasteNth(n)), context.clone(), true, None, cx) {
+                Ok(binding) => digits.push(binding),
+                Err(error) => eprintln!("pasty : raccourci {keys} indisponible : {error}"),
+            }
+        }
+        cx.bind_keys(digits);
         SearchField::bind_keys(cx);
     }
 
@@ -246,13 +256,15 @@ impl Panel {
             .narrows(&self.query)
             .then(|| std::mem::take(&mut self.visible));
         self.query = query;
-        self.refresh(0, candidates);
+        self.refresh(0, candidates, false);
         cx.notify();
     }
 
     /// Recalcule la liste affichée, parmi `candidates` si elles sont données, et place
-    /// la sélection à la place `selected`.
-    fn refresh(&mut self, selected: usize, candidates: Option<Vec<usize>>) {
+    /// la sélection à la place `selected`. Avec `keep_scroll`, la liste reste où elle
+    /// était (après une suppression) au lieu de remonter en tête.
+    fn refresh(&mut self, selected: usize, candidates: Option<Vec<usize>>, keep_scroll: bool) {
+        let scroll = keep_scroll.then(|| self.list.logical_scroll_top());
         let items = &self.content.items;
         if self.query.is_empty() {
             self.visible = (0..items.len()).collect();
@@ -268,6 +280,12 @@ impl Panel {
             self.rows = Rows::ranked(self.visible.len());
         }
         self.list.reset(self.rows.rows.len());
+        if let Some(scroll) = scroll.filter(|_| !self.rows.rows.is_empty()) {
+            self.list.scroll_to(ListOffset {
+                item_ix: scroll.item_ix.min(self.rows.rows.len() - 1),
+                ..scroll
+            });
+        }
         self.selection = Selection::at(self.visible.len(), selected);
         self.reveal.select(self.selected_id());
         if let Some(index) = self.selection.index() {
@@ -339,7 +357,7 @@ impl Panel {
         if let Some(search) = self.index.as_mut() {
             search.remove(index);
         }
-        self.refresh(at, None);
+        self.refresh(at, None, true);
         cx.notify();
     }
 

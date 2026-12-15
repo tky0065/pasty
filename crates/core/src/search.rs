@@ -89,13 +89,13 @@ impl Query {
 
     /// Score de `text`, ou `None` s'il ne correspond pas.
     pub fn score(&self, text: &str) -> Option<i32> {
-        self.score_in(&Haystack::new(text))
+        self.score_in(&Haystack::new(text, false))
     }
 
     /// Plages d'octets de `text` qui correspondent à la requête, triées et fusionnées,
     /// pour les surligner. Vide si `text` ne correspond pas.
     pub fn highlights(&self, text: &str) -> Vec<Range<usize>> {
-        let haystack = Haystack::new(text);
+        let haystack = Haystack::new(text, true);
         let mut positions = Vec::new();
         for term in &self.terms {
             match best_match(term, &haystack.folded, usize::MAX) {
@@ -136,7 +136,10 @@ pub struct Index {
 impl Index {
     pub fn new<'a>(texts: impl IntoIterator<Item = &'a str>) -> Index {
         Index {
-            haystacks: texts.into_iter().map(Haystack::new).collect(),
+            haystacks: texts
+                .into_iter()
+                .map(|text| Haystack::new(text, false))
+                .collect(),
         }
     }
 
@@ -159,17 +162,24 @@ impl Index {
 /// Un texte replié, caractère pour caractère : les recherches de `str` (très rapides)
 /// s'y appliquent. Pour un texte ASCII, un offset du texte replié est celui du texte
 /// d'origine ; sinon `origins` donne, pour chaque octet du texte replié, l'offset du
-/// caractère d'origine (plus un dernier : la longueur du texte d'origine).
+/// caractère d'origine (plus un dernier : la longueur du texte d'origine). Seul le
+/// surlignage en a besoin : l'index ne le garde pas.
 struct Haystack {
     folded: Box<str>,
     origins: Option<Box<[u32]>>,
 }
 
 impl Haystack {
-    fn new(text: &str) -> Haystack {
+    fn new(text: &str, with_origins: bool) -> Haystack {
         if text.is_ascii() {
             return Haystack {
                 folded: text.to_ascii_lowercase().into(),
+                origins: None,
+            };
+        }
+        if !with_origins {
+            return Haystack {
+                folded: text.chars().map(fold).collect::<String>().into(),
                 origins: None,
             };
         }
@@ -199,17 +209,15 @@ impl Haystack {
 
 /// Meilleure correspondance du mot `term` dans le texte replié `hay` (occurrences
 /// exactes cherchées dans ses `scan` premiers octets) : son score et l'offset de chaque
-/// lettre. Une occurrence exacte (lettres consécutives) l'emporte
-/// toujours sur une correspondance espacée, car elle cumule les bonus de lettres
-/// consécutives.
+/// lettre. La meilleure occurrence exacte est comparée à la correspondance espacée la
+/// plus serrée, et la mieux notée l'emporte.
 fn best_match(term: &str, hay: &str, scan: usize) -> Option<(i32, Vec<usize>)> {
     // Premier passage, qui s'arrête dès que tout le mot est trouvé : écarte vite la
     // plupart des textes qui ne correspondent pas.
-    let mut from = 0;
-    let mut end = 0;
+    // `stop` : juste après la dernière lettre lue au plus tôt (frontière de caractère).
+    let mut stop = 0;
     for c in term.chars() {
-        end = from + hay[from..].find(c)?;
-        from = end + c.len_utf8();
+        stop += hay[stop..].find(c)? + c.len_utf8();
     }
     let letters = |at: usize| term.char_indices().map(move |(i, _)| at + i);
     // Les occurrences arrivent dans l'ordre du texte : la première qui ouvre un mot ne
@@ -234,20 +242,21 @@ fn best_match(term: &str, hay: &str, scan: usize) -> Option<(i32, Vec<usize>)> {
             break;
         }
     }
-    if let Some((score, at)) = best {
-        return Some((score, letters(at).collect()));
+    let positions = tightest_subsequence(term, hay, stop);
+    let scattered = score_positions(positions.iter().copied(), hay);
+    match best {
+        Some((score, at)) if score >= scattered => Some((score, letters(at).collect())),
+        _ => Some((scattered, positions)),
     }
-    let positions = tightest_subsequence(term, hay, end);
-    Some((score_positions(positions.iter().copied(), hay), positions))
 }
 
-/// Offsets des lettres de `term` dans la fenêtre la plus courte qui se termine à `end`
-/// (offset de la dernière lettre lue au plus tôt) : on recule depuis `end` pour
-/// resserrer le début, puis on relit la fenêtre au plus tôt.
-fn tightest_subsequence(term: &str, hay: &str, end: usize) -> Vec<usize> {
+/// Offsets des lettres de `term` dans la fenêtre la plus courte qui se termine juste
+/// avant `stop` (fin de la dernière lettre lue au plus tôt) : on recule depuis `stop`
+/// pour resserrer le début, puis on relit la fenêtre au plus tôt.
+fn tightest_subsequence(term: &str, hay: &str, stop: usize) -> Vec<usize> {
     let mut wanted = term.chars().rev().peekable();
-    let mut start = end;
-    for (at, c) in hay[..=end].char_indices().rev() {
+    let mut start = 0;
+    for (at, c) in hay[..stop].char_indices().rev() {
         if wanted.peek() == Some(&c) {
             wanted.next();
             if wanted.peek().is_none() {
@@ -258,7 +267,7 @@ fn tightest_subsequence(term: &str, hay: &str, end: usize) -> Vec<usize> {
     }
     let mut wanted = term.chars().peekable();
     let mut positions = Vec::with_capacity(term.len());
-    for (at, c) in hay[start..=end].char_indices() {
+    for (at, c) in hay[start..stop].char_indices() {
         if wanted.peek() == Some(&c) {
             wanted.next();
             positions.push(start + at);
@@ -455,6 +464,29 @@ mod tests {
         let narrowed = Query::new("fac").rank_among(&index, Query::new("fa").rank(&index));
         assert_eq!(narrowed, all);
         assert_eq!(all, vec![0, 3, 2]);
+    }
+
+    #[test]
+    fn scattered_matches_may_end_on_a_multibyte_character() {
+        // Dernière lettre sur plusieurs octets, sans occurrence exacte : aucune panique.
+        assert!(Query::new("пт").score("привет").is_some());
+        assert!(Query::new("5€").score("5 €").is_some());
+        assert!(Query::new("日本").score("日x本").is_some());
+        assert!(Query::new("cœ").score("c xœ").is_some());
+        assert_eq!(Query::new("5€").highlights("5 €"), vec![0..1, 2..5]);
+        // Seule occurrence exacte au-delà de la zone examinée pour le classement.
+        let far = format!("{}€", "x".repeat(5_000));
+        assert_eq!(Query::new("€").rank(&Index::new([far.as_str()])), vec![0]);
+        assert_eq!(Query::new("€").highlights(&far), vec![5_000..5_003]);
+    }
+
+    #[test]
+    fn an_exact_occurrence_never_lowers_the_score() {
+        let scattered = Query::new("mdp").score("mot de passe").unwrap();
+        assert_eq!(
+            Query::new("mdp").score("mot de passe amdp"),
+            Some(scattered)
+        );
     }
 
     #[test]

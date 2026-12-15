@@ -6,8 +6,8 @@
 //! Chaque requête est tapée lettre par lettre, comme dans le Panneau (une frappe qui
 //! prolonge la requête ne reclasse que les résultats précédents) ; chaque frappe garde
 //! le meilleur de plusieurs essais (le moins perturbé par la charge de la machine), et
-//! la requête le temps de sa frappe la plus lente. Le temps de la requête entière sur
-//! tout l'Historique (sans frappe précédente) est affiché pour information.
+//! la requête le temps de sa frappe la plus lente. La requête entière sur tout
+//! l'Historique (sans frappe précédente : collage, retour arrière) doit aussi tenir.
 //!
 //! Le temps retenu est le temps CPU du thread (`CLOCK_THREAD_CPUTIME_ID`) : il ne
 //! compte pas les moments où d'autres processus occupent la machine, contrairement au
@@ -128,10 +128,11 @@ fn main() {
     let started = Instant::now();
     let index = Index::new(texts.iter().map(String::as_str));
     println!(
-        "préparation de l'index : {:?} (une fois, à la première frappe)",
+        "préparation de l'index : {:?} (une fois, en arrière-plan à l'ouverture du Panneau)",
         started.elapsed()
     );
     let mut worst = Duration::ZERO;
+    let mut worst_full = Duration::ZERO;
     for query in [
         "fac",
         "facture",
@@ -179,7 +180,15 @@ fn main() {
              ({slowest_wall:.2?} écoulé) ; requête entière {full:.2?} CPU"
         );
         worst = worst.max(slowest);
+        worst_full = worst_full.max(full);
     }
-    println!("pire frappe : {worst:.2?} CPU (objectif < {BUDGET:?})");
+    println!(
+        "pire frappe : {worst:.2?} CPU ; pire requête entière : {worst_full:.2?} CPU \
+         (objectif < {BUDGET:?})"
+    );
     assert!(worst < BUDGET, "objectif de {BUDGET:?} par frappe dépassé");
+    assert!(
+        worst_full < BUDGET,
+        "objectif de {BUDGET:?} par requête entière dépassé"
+    );
 }

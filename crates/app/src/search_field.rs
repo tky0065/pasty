@@ -35,6 +35,10 @@ actions!(
 /// Contexte des raccourcis du champ.
 const KEY_CONTEXT: &str = "SearchField";
 
+/// Longueur maximale d'une requête, en caractères : au-delà, la saisie est ignorée
+/// (le surlignage est recalculé pour chaque ligne affichée).
+const MAX_CHARS: usize = 200;
+
 /// Hauteur du champ et taille du texte, en points.
 const FIELD_HEIGHT: f32 = 28.;
 const TEXT_SIZE: f32 = 13.;
@@ -101,7 +105,7 @@ impl SearchField {
 
     /// Remplace tout le texte du champ, curseur à la fin.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let end = self.splice(0..self.content.len(), text, cx);
+        let end = self.splice(0..self.content.len(), text, false, cx);
         self.selected = end..end;
         self.reversed = false;
         self.marked = None;
@@ -208,13 +212,26 @@ impl SearchField {
         }
     }
 
-    /// Remplace `range` (octets) par `text` réduit à une ligne, place le curseur après,
-    /// et signale le changement.
-    fn splice(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> usize {
-        let text = single_line(text);
+    /// Remplace `range` (octets) par `text` réduit à une ligne et à la place restante,
+    /// place le curseur après, et signale le changement, sauf pendant une composition
+    /// (accent mort, méthode de saisie) : la requête ne compte qu'une fois validée.
+    fn splice(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        composing: bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let kept = self.content.chars().count() - self.content[range.clone()].chars().count();
+        let text: String = single_line(text)
+            .chars()
+            .take(MAX_CHARS.saturating_sub(kept))
+            .collect();
         self.content.replace_range(range.clone(), &text);
         let end = range.start + text.len();
-        cx.emit(QueryChanged);
+        if !composing {
+            cx.emit(QueryChanged);
+        }
         cx.notify();
         end
     }
@@ -292,7 +309,10 @@ impl EntityInputHandler for SearchField {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
+        // La composition est validée telle quelle : la requête change maintenant.
+        if self.marked.take().is_some() {
+            cx.emit(QueryChanged);
+        }
         cx.notify();
     }
 
@@ -307,7 +327,7 @@ impl EntityInputHandler for SearchField {
             .map(|range| self.range_to_utf8(&range))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
-        let end = self.splice(range, text, cx);
+        let end = self.splice(range, text, false, cx);
         self.selected = end..end;
         self.reversed = false;
         self.marked = None;
@@ -326,7 +346,7 @@ impl EntityInputHandler for SearchField {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let start = range.start;
-        let end = self.splice(range, text, cx);
+        let end = self.splice(range, text, !text.is_empty(), cx);
         self.marked = (end > start).then_some(start..end);
         let inserted = &self.content[start..end];
         let inserted_utf16 = inserted.encode_utf16().count();
@@ -400,6 +420,7 @@ impl Render for SearchField {
             .flex()
             .items_center()
             .rounded(px(6.))
+            .overflow_hidden()
             .bg(theme.key)
             .border_1()
             // Le focus se lit à un filet d'encre atténuée, jamais au surligneur.
