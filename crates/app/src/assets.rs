@@ -10,14 +10,23 @@ pub const LINK_ICON: &str = "icons/link.svg";
 pub const RICH_TEXT_ICON: &str = "icons/rich-text.svg";
 /// Punaise d'un Élément épinglé.
 pub const PIN_ICON: &str = "icons/pin.svg";
+/// Chevron d'une action qui ouvre un sous-menu (« Ajouter à la collection… »).
+pub const CHEVRON_ICON: &str = "icons/chevron.svg";
+/// Coche de la Collection où l'Élément est rangé.
+pub const CHECK_ICON: &str = "icons/check.svg";
+/// Création d'une Collection.
+pub const PLUS_ICON: &str = "icons/plus.svg";
 
-const ICONS: [(&str, &[u8]); 3] = [
+const ICONS: [(&str, &[u8]); 6] = [
     (LINK_ICON, include_bytes!("../assets/icons/link.svg")),
     (
         RICH_TEXT_ICON,
         include_bytes!("../assets/icons/rich-text.svg"),
     ),
     (PIN_ICON, include_bytes!("../assets/icons/pin.svg")),
+    (CHEVRON_ICON, include_bytes!("../assets/icons/chevron.svg")),
+    (CHECK_ICON, include_bytes!("../assets/icons/check.svg")),
+    (PLUS_ICON, include_bytes!("../assets/icons/plus.svg")),
 ];
 
 /// Source des icônes pour GPUI.
@@ -51,6 +60,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{name}");
         }
         assert!(Assets.load("icons/absente.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 3);
+        assert_eq!(Assets.list("icons/").unwrap().len(), ICONS.len());
     }
 }

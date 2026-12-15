@@ -144,6 +144,11 @@ fn date_parts(date: NaiveDate, catalog: &Catalog) -> [(&'static str, String); 4]
     ]
 }
 
+/// Le libellé `key` où `{name}` devient le nom d'une Collection (« Créer « … » »).
+pub fn with_collection_name(key: &str, name: &str, catalog: &Catalog) -> String {
+    fill(catalog.t(key), &[("name", name.to_owned())])
+}
+
 /// Remplace chaque `{nom}` du modèle par sa valeur.
 fn fill(template: &str, values: &[(&str, String)]) -> String {
     values

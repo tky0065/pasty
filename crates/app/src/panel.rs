@@ -9,8 +9,10 @@
 //! ([`Panel::paste`]), avec toutes ses Représentations ; ⇧⏎ le colle sans mise en forme.
 //! ⌘⌫ supprime l'Élément sélectionné, ⌘P l'épingle. Sous le champ, les Filtres
 //! ([`Filter`]) restreignent la liste (clic, ⇥ ou ⇧⇥) et se combinent avec la recherche ;
-//! ⌘K ouvre le Menu d'actions de l'Élément sélectionné. Ligne et aperçu s'adaptent au Type d'élément
-//! (texte enrichi, lien, couleur, image, fichiers).
+//! ⌘K ouvre le Menu d'actions de l'Élément sélectionné ; « Ajouter à la collection… » y
+//! range l'Élément dans une Collection, créée au besoin, qui devient une pastille de
+//! Filtre. Ligne et aperçu s'adaptent au Type d'élément (texte enrichi, lien, couleur,
+//! image, fichiers).
 //! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
 //! maintient pas ⌥ ([`Reveal`]) ; la recherche ne lit jamais son texte.
 
@@ -31,19 +33,20 @@ use gpui::{
     Action, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontStyle, FontWeight,
     HighlightStyle, Hsla, Image, ImageFormat, KeyBinding, KeyBindingContextPredicate,
     ListAlignment, ListOffset, ListState, Modifiers, ModifiersChangedEvent, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Resource, RetainAllImageCache, SharedString, StrikethroughStyle,
-    StyledText, Subscription, UnderlineStyle, Window, WindowBounds, WindowHandle, WindowId,
-    WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size, svg,
+    MouseMoveEvent, ObjectFit, Resource, RetainAllImageCache, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, Subscription, UnderlineStyle, Window, WindowBounds,
+    WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px,
+    size, svg,
 };
 use pasty_core::{
-    Filter, HTML, ImageFiles, Index, Item, ItemId, ItemKind, PasteFormat, Query, RTF,
-    Representation, Rgba, link_domain, listed, parse_color, rich,
+    Collection, CollectionId, Filter, HTML, ImageFiles, Index, Item, ItemId, ItemKind, PasteFormat,
+    Query, RTF, Representation, Rgba, chips, link_domain, listed, parse_color, rich,
 };
 use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
 
 use crate::{
-    action_menu::{ActionMenu, MenuAction, has_plain_text},
-    assets::{LINK_ICON, PIN_ICON, RICH_TEXT_ICON},
+    action_menu::{ActionMenu, MenuAction, PickerChoice, has_plain_text},
+    assets::{CHECK_ICON, CHEVRON_ICON, LINK_ICON, PIN_ICON, PLUS_ICON, RICH_TEXT_ICON},
     format,
     history::{Reveal, Row, Rows, Selection, place_after},
     i18n::Catalog,
@@ -96,6 +99,14 @@ pub type Deleter = Rc<dyn Fn(ItemId) -> bool>;
 /// l'enregistrement a échoué : l'Élément reste alors comme il était.
 pub type Pinner = Rc<dyn Fn(ItemId, bool) -> bool>;
 
+/// Range l'Élément donné dans une Collection, ou l'en retire (`None`). Renvoie `false`
+/// si l'enregistrement a échoué : l'Élément reste alors où il était.
+pub type Collector = Rc<dyn Fn(ItemId, Option<CollectionId>) -> bool>;
+
+/// Crée la Collection du nom donné, ou renvoie celle qui le porte déjà. `None` si
+/// l'enregistrement a échoué.
+pub type CollectionCreator = Rc<dyn Fn(&str) -> Option<Collection>>;
+
 /// Ce que le Panneau peut demander à l'Historique.
 #[derive(Clone)]
 pub struct HistoryAccess {
@@ -105,6 +116,10 @@ pub struct HistoryAccess {
     pub deleter: Deleter,
     /// L'épingle ou le désépingle.
     pub pinner: Pinner,
+    /// Le range dans une Collection.
+    pub collector: Collector,
+    /// Crée une Collection.
+    pub creator: CollectionCreator,
     /// Lit ses Représentations enrichies pour l'aperçu.
     pub reader: RepresentationsReader,
 }
@@ -137,6 +152,8 @@ const CHIP_HEIGHT: f32 = 20.;
 /// Largeur du Menu d'actions, et son écart aux bords du Panneau.
 const MENU_WIDTH: f32 = 264.;
 const MENU_INSET: f32 = 8.;
+/// Largeur maximale du nom d'une Collection dans sa pastille.
+const CHIP_NAME_WIDTH: f32 = 160.;
 const HELP_HEIGHT: f32 = 28.;
 const LIST_WIDTH: f32 = 300.;
 const ROW_HEIGHT: f32 = 32.;
@@ -178,6 +195,8 @@ pub struct PanelContent {
     /// Dans l'ordre de `Store::recent` (Épingles en tête), retrié par récence à
     /// l'ouverture du Panneau ; textes limités à [`PREVIEW_CHARS`] caractères.
     pub items: Vec<Item>,
+    /// Les Collections, dans l'ordre de leur création (celui des pastilles).
+    pub collections: Vec<Collection>,
     pub icons: AppIcons,
     pub today: NaiveDate,
 }
@@ -190,6 +209,8 @@ pub struct Panel {
     copier: Copier,
     deleter: Deleter,
     pinner: Pinner,
+    collector: Collector,
+    creator: CollectionCreator,
     reader: RepresentationsReader,
     /// Aperçu mis en forme du dernier texte enrichi sélectionné, lu à la sélection
     /// plutôt qu'à l'ouverture du Panneau. `None` dedans : rien de lisible, le texte brut
@@ -210,6 +231,10 @@ pub struct Panel {
     /// le pilotent et la frappe ne va plus au champ de recherche.
     menu: Option<ActionMenu>,
     menu_focus: FocusHandle,
+    /// Champ du sélecteur de Collection, où l'on tape le nom d'une Collection.
+    picker_field: Entity<SearchField>,
+    /// Défilement de la bande des Filtres, quand les Collections la font déborder.
+    chips_scroll: ScrollHandle,
     /// Textes préparés pour la recherche : construits en arrière-plan à l'ouverture, ou
     /// à la première frappe s'ils ne sont pas encore prêts.
     index: Option<Index>,
@@ -232,7 +257,7 @@ pub struct Panel {
     selection: Selection,
     reveal: Reveal,
     list: ListState,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Panel {
@@ -298,6 +323,8 @@ impl Panel {
             copier,
             deleter,
             pinner,
+            collector,
+            creator,
             reader,
         } = history;
         let placeholder = catalog.t("search.placeholder").to_owned();
@@ -311,6 +338,20 @@ impl Panel {
             |panel, search, _: &QueryChanged, window, cx| {
                 let query = Query::new(search.read(cx).text());
                 panel.set_query(query, window, cx);
+            },
+        );
+        let picker_placeholder = catalog.t("collection.placeholder").to_owned();
+        let picker_field = cx.new(|cx| SearchField::new(picker_placeholder, cx));
+        let naming = cx.subscribe_in(
+            &picker_field,
+            window,
+            |panel, field, _: &QueryChanged, _, cx| {
+                let typed = field.read(cx).text().to_owned();
+                let collections = &panel.content.collections;
+                if let Some(picker) = panel.menu.as_mut().and_then(ActionMenu::picker_mut) {
+                    picker.type_name(collections, &typed);
+                    cx.notify();
+                }
             },
         );
         if let Some(query) = std::env::var(SEARCH_VAR).ok().filter(|q| !q.is_empty()) {
@@ -366,6 +407,8 @@ impl Panel {
             copier,
             deleter,
             pinner,
+            collector,
+            creator,
             reader,
             rich: None,
             paste_allowed: accessibility_granted(),
@@ -379,6 +422,8 @@ impl Panel {
             filter: Filter::All,
             menu: None,
             menu_focus: cx.focus_handle(),
+            picker_field,
+            chips_scroll: ScrollHandle::new(),
             index: None,
             deletions: 0,
             visible,
@@ -386,7 +431,7 @@ impl Panel {
             content,
             rows,
             list,
-            _subscriptions: [activation, appearance, searching],
+            _subscriptions: [activation, appearance, searching, naming],
         };
         if cfg!(debug_assertions) {
             panel.apply_debug_state(window, cx);
@@ -394,16 +439,25 @@ impl Panel {
         panel
     }
 
-    /// `PASTY_FILTER` et `PASTY_ACTIONS` (build de développement seulement).
+    /// `PASTY_FILTER` (clé d'un Filtre ou nom d'une Collection) et `PASTY_ACTIONS`
+    /// (`collection` ouvre le sélecteur de Collection) : build de développement seulement.
     fn apply_debug_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(filter) = std::env::var(FILTER_VAR)
-            .ok()
-            .and_then(|key| Filter::ALL.into_iter().find(|filter| filter.key() == key))
-        {
+        if let Some(filter) = std::env::var(FILTER_VAR).ok().and_then(|key| {
+            Filter::ALL
+                .into_iter()
+                .find(|filter| filter.key() == key)
+                .or_else(|| {
+                    pasty_core::find_by_name(&self.content.collections, &key)
+                        .map(|collection| Filter::Collection(collection.id))
+                })
+        }) {
             self.set_filter(filter, window, cx);
         }
-        if std::env::var_os(ACTIONS_VAR).is_some() {
+        if let Some(actions) = std::env::var_os(ACTIONS_VAR) {
             self.toggle_actions(&ToggleActions, window, cx);
+            if actions == "collection" {
+                self.open_picker(window, cx);
+            }
         }
     }
 
@@ -502,7 +556,11 @@ impl Panel {
     /// ⏎ colle l'Élément sélectionné, ou exécute l'action choisie du Menu d'actions.
     fn paste_selected(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &self.menu {
-            if let Some(action) = menu.selected() {
+            if let Some(picker) = menu.picker() {
+                if let Some(choice) = picker.selected().cloned() {
+                    self.run_choice(choice, window, cx);
+                }
+            } else if let Some(action) = menu.selected() {
                 self.run_action(action, window, cx);
             }
             return;
@@ -516,6 +574,15 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Dans le sélecteur de Collection, ⇧⏎ vaut ⏎ : on y range, on n'y colle pas.
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.picker().is_some())
+        {
+            self.paste_selected(&Paste, window, cx);
+            return;
+        }
         self.close_menu(window, cx);
         self.paste_selection(PasteFormat::Plain, window, cx);
     }
@@ -555,6 +622,10 @@ impl Panel {
 
     /// Exécute une action du Menu d'actions sur l'Élément sélectionné.
     fn run_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        if action == MenuAction::AddToCollection {
+            self.open_picker(window, cx);
+            return;
+        }
         self.close_menu(window, cx);
         match action {
             MenuAction::Paste => self.paste_selection(PasteFormat::Original, window, cx),
@@ -564,13 +635,91 @@ impl Panel {
                 }
             }
             MenuAction::TogglePin => self.toggle_pin(&TogglePin, window, cx),
+            MenuAction::AddToCollection => {}
             MenuAction::Delete => self.delete_selected(&DeleteSelected, window, cx),
         }
+    }
+
+    /// Remplace les actions du menu ouvert par le sélecteur de Collection, champ vide
+    /// et focalisé.
+    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_item().and_then(|item| item.collection);
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        menu.open_picker(&self.content.collections, current);
+        self.picker_field
+            .update(cx, |field, cx| field.set_text("", cx));
+        let focus = self.picker_field.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Vrai pendant qu'on tape le nom d'une Collection : ⌘⌫, ⌘P et ⌘1…⌘9 n'y agissent
+    /// pas sur l'Élément (⌘⌫ efface d'ordinaire un champ ; rien ne les y annonce). La
+    /// touche continue vers le champ.
+    fn naming(&self, cx: &mut Context<Self>) -> bool {
+        let naming = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.picker().is_some());
+        if naming {
+            cx.propagate();
+        }
+        naming
+    }
+
+    /// Échap dans le sélecteur : retour aux actions. Renvoie `false` s'il n'était pas
+    /// ouvert.
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.menu.as_mut().is_some_and(ActionMenu::close_picker) {
+            return false;
+        }
+        window.focus(&self.menu_focus, cx);
+        cx.notify();
+        true
+    }
+
+    /// Exécute une ligne du sélecteur : range l'Élément sélectionné dans une Collection
+    /// (créée au besoin) ou l'en retire, puis referme le menu. La sélection suit
+    /// l'Élément, ou passe au voisin s'il sort du Filtre en cours.
+    fn run_choice(&mut self, choice: PickerChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.selection.index() else {
+            return;
+        };
+        let index = self.visible[at];
+        let target = match choice {
+            PickerChoice::Existing(id) => Some(id),
+            PickerChoice::Remove(_) => None,
+            PickerChoice::Create(name) => {
+                let Some(created) = (self.creator)(&name) else {
+                    return;
+                };
+                let id = created.id;
+                if !self.content.collections.iter().any(|c| c.id == id) {
+                    self.content.collections.push(created);
+                }
+                Some(id)
+            }
+        };
+        self.close_menu(window, cx);
+        let item = &mut self.content.items[index];
+        if item.collection == target {
+            return;
+        }
+        if !(self.collector)(item.id, target) {
+            return;
+        }
+        item.collection = target;
+        self.follow_item(at, index, window, cx);
     }
 
     /// ⌘P : épingle l'Élément sélectionné, ou le désépingle. La sélection le suit à sa
     /// nouvelle place (en tête, ou parmi les récents).
     fn toggle_pin(&mut self, _: &TogglePin, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         // Le menu visait cet Élément : après ⌘P, la sélection peut passer à un autre.
         self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
@@ -583,6 +732,19 @@ impl Panel {
             return;
         }
         item.pinned = pinned;
+        self.follow_item(at, index, window, cx);
+    }
+
+    /// Après qu'un Élément affiché à la place `at` (indice `index` de l'Historique) a
+    /// changé de place (Épingle, Collection) : la liste est recalculée sans remonter, la
+    /// sélection le suit, ou passe au voisin s'il est sorti du Filtre.
+    fn follow_item(
+        &mut self,
+        at: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let before = self.preview_image();
         self.refresh(at, None, true);
         self.selection = Selection::at(self.visible.len(), place_after(&self.visible, index, at));
@@ -602,26 +764,38 @@ impl Panel {
         self.close_menu(window, cx);
         let before = self.preview_image();
         self.filter = filter;
+        // La pastille choisie au clavier reste visible quand la bande déborde.
+        if let Some(at) = chips(&self.content.collections)
+            .iter()
+            .position(|&chip| chip == filter)
+        {
+            self.chips_scroll.scroll_to_item(chip_child(at));
+        }
         self.refresh(0, None, false);
         self.forget_image(before, window, cx);
         cx.notify();
     }
 
-    /// ⇥ : Filtre suivant.
+    /// ⇥ : Filtre suivant, Collections comprises.
     fn next_filter(&mut self, _: &NextFilter, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_none() {
-            self.set_filter(self.filter.next(), window, cx);
+            let filter = self.filter.next(&chips(&self.content.collections));
+            self.set_filter(filter, window, cx);
         }
     }
 
     /// ⇧⇥ : Filtre précédent.
     fn previous_filter(&mut self, _: &PreviousFilter, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_none() {
-            self.set_filter(self.filter.previous(), window, cx);
+            let filter = self.filter.previous(&chips(&self.content.collections));
+            self.set_filter(filter, window, cx);
         }
     }
 
     fn paste_nth(&mut self, action: &PasteNth, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         if let Some(&index) = nth_visible(&self.visible, action.0) {
             self.paste(index, PasteFormat::Original, window, cx);
         }
@@ -655,6 +829,9 @@ impl Panel {
 
     /// ⌘⌫ : supprime l'Élément sélectionné ; la sélection passe au suivant.
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
             return;
@@ -677,9 +854,12 @@ impl Panel {
         cx.notify();
     }
 
-    /// Échap referme d'abord le Menu d'actions, puis réduit l'aperçu agrandi, puis ferme
+    /// Échap ramène du sélecteur de Collection aux actions, referme le Menu d'actions, puis réduit l'aperçu agrandi, puis ferme
     /// le Panneau.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_picker(window, cx) {
+            return;
+        }
         if self.menu.is_some() {
             self.close_menu(window, cx);
         } else if self.enlarged {
@@ -692,7 +872,11 @@ impl Panel {
     /// Espace ouvre ou ferme l'aperçu agrandi de l'Élément sélectionné. Pendant une
     /// recherche, il tape une espace dans le champ.
     fn toggle_enlarged(&mut self, _: &ToggleEnlarged, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
+        if let Some(menu) = &self.menu {
+            // Dans le sélecteur de Collection, Espace tape une espace dans le nom.
+            if menu.picker().is_some() {
+                cx.propagate();
+            }
             return;
         }
         if !self.enlarged && self.typing(cx) {
@@ -1418,9 +1602,75 @@ impl Panel {
         }
     }
 
-    /// Bande des Filtres, sous le champ : une pastille par Filtre, l'actif en semi-gras
-    /// sur fond de touche (jamais le surligneur), et le rappel de ⇥ à droite.
+    /// Libellé de la pastille d'un Filtre : le nom d'une Collection, ou celui du
+    /// catalogue.
+    fn chip_label(&self, filter: Filter) -> String {
+        match filter {
+            Filter::Collection(id) => self.collection_name(id).unwrap_or_default().to_owned(),
+            filter => self.catalog.t(filter_label(filter)).to_owned(),
+        }
+    }
+
+    fn collection_name(&self, id: CollectionId) -> Option<&str> {
+        self.content
+            .collections
+            .iter()
+            .find(|collection| collection.id == id)
+            .map(|collection| collection.name.as_str())
+    }
+
+    /// Bande des Filtres, sous le champ : une pastille par Filtre, puis, après un filet,
+    /// une par Collection ; l'active en semi-gras sur fond de touche (jamais le
+    /// surligneur), et le rappel de ⇥ à droite. Trop de Collections : la bande défile.
     fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = |at: usize, filter: Filter| {
+            let active = filter == self.filter;
+            let collection = matches!(filter, Filter::Collection(_));
+            div()
+                .id(("filter", at))
+                .flex_none()
+                .h(px(CHIP_HEIGHT))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .map(|chip| {
+                    if active {
+                        chip.bg(theme.key)
+                            .text_color(theme.ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        chip.text_color(theme.ink_muted)
+                            .hover(|chip| chip.bg(theme.hover).text_color(theme.ink))
+                    }
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_filter(filter, window, cx);
+                }))
+                .child(
+                    div()
+                        .when(collection, |name| name.max_w(px(CHIP_NAME_WIDTH)))
+                        .truncate()
+                        .child(self.chip_label(filter)),
+                )
+                .into_any_element()
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (at, filter) in chips(&self.content.collections).into_iter().enumerate() {
+            if at == Filter::ALL.len() {
+                // Les Collections de l'utilisateur, après les Filtres fixes.
+                children.push(
+                    div()
+                        .flex_none()
+                        .mx(px(4.))
+                        .w(px(1.))
+                        .h(px(12.))
+                        .bg(theme.rule)
+                        .into_any_element(),
+                );
+            }
+            children.push(chip(at, filter));
+        }
         div()
             .flex_none()
             .h(px(FILTER_HEIGHT))
@@ -1429,37 +1679,26 @@ impl Panel {
             .pb(px(4.))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(16.))
             .border_b_1()
             .border_color(theme.rule)
             .text_size(px(12.))
-            .children(Filter::ALL.iter().enumerate().map(|(at, &filter)| {
-                let active = filter == self.filter;
-                div()
-                    .id(("filter", at))
-                    .h(px(CHIP_HEIGHT))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .map(|chip| {
-                        if active {
-                            chip.bg(theme.key)
-                                .text_color(theme.ink)
-                                .font_weight(FontWeight::SEMIBOLD)
-                        } else {
-                            chip.text_color(theme.ink_muted)
-                                .hover(|chip| chip.bg(theme.hover).text_color(theme.ink))
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_filter(filter, window, cx);
-                    }))
-                    .child(self.catalog.t(filter_label(filter)).to_owned())
-            }))
             .child(
                 div()
-                    .ml_auto()
+                    .id("filter-chips")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.chips_scroll)
+                    .children(children),
+            )
+            .child(
+                div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -1471,8 +1710,9 @@ impl Panel {
     }
 
     /// Menu d'actions : lignes de 32 pt comme celles de la liste, l'action que ⏎
-    /// exécutera sous le surligneur, raccourcis en keycaps. Posé sur un filet, sans
-    /// ombre, au-dessus de la barre d'aide. Il ne montre rien du contenu de l'Élément.
+    /// exécutera sous le surligneur, raccourcis en keycaps, chevron pour l'action qui
+    /// ouvre le sélecteur de Collection. Posé sur un filet, sans ombre, au-dessus de la
+    /// barre d'aide. Il ne montre rien du contenu de l'Élément.
     fn render_menu(
         &self,
         item: &Item,
@@ -1480,7 +1720,114 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let chosen = menu.selected_index();
+        let rows: Vec<AnyElement> = match menu.picker() {
+            Some(picker) => {
+                let chosen = picker.selected_index();
+                let mut rows = vec![
+                    div()
+                        .w_full()
+                        .px(px(4.))
+                        .pb(px(4.))
+                        .child(self.picker_field.clone())
+                        .into_any_element(),
+                ];
+                if picker.choices().is_empty() {
+                    rows.push(
+                        div()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .text_size(px(12.))
+                            .text_color(theme.ink_muted)
+                            .child(self.catalog.t("collection.none").to_owned())
+                            .into_any_element(),
+                    );
+                }
+                for (at, choice) in picker.choices().iter().enumerate() {
+                    let selected = chosen == Some(at);
+                    let ink = if selected {
+                        theme.marker_ink
+                    } else {
+                        theme.ink_muted
+                    };
+                    let (label, icon) = match choice {
+                        PickerChoice::Existing(id) => (
+                            self.collection_name(*id).unwrap_or_default().to_owned(),
+                            (picker.current() == Some(*id)).then_some(CHECK_ICON),
+                        ),
+                        PickerChoice::Create(name) => (
+                            format::with_collection_name("collection.create", name, &self.catalog),
+                            Some(PLUS_ICON),
+                        ),
+                        PickerChoice::Remove(id) => (
+                            format::with_collection_name(
+                                "collection.remove",
+                                self.collection_name(*id).unwrap_or_default(),
+                                &self.catalog,
+                            ),
+                            None,
+                        ),
+                    };
+                    let choice = choice.clone();
+                    let trailing = icon.map(|icon| {
+                        svg()
+                            .path(icon)
+                            .size(px(KIND_ICON_SIZE))
+                            .flex_none()
+                            .text_color(ink)
+                            .into_any_element()
+                    });
+                    rows.push(self.menu_row(
+                        ("choice", at),
+                        selected,
+                        label,
+                        trailing,
+                        theme,
+                        cx,
+                        move |this, window, cx| this.run_choice(choice.clone(), window, cx),
+                    ));
+                }
+                rows
+            }
+            None => {
+                let chosen = menu.selected_index();
+                menu.actions()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &action)| {
+                        let selected = chosen == Some(at);
+                        let label = self
+                            .catalog
+                            .t(action.label_key(item, self.paste_allowed))
+                            .to_owned();
+                        let trailing = match action.shortcut() {
+                            Some(keys) => keycap(keys, theme)
+                                .flex_none()
+                                .text_size(px(11.))
+                                .into_any_element(),
+                            None => svg()
+                                .path(CHEVRON_ICON)
+                                .size(px(KIND_ICON_SIZE))
+                                .flex_none()
+                                .text_color(if selected {
+                                    theme.marker_ink
+                                } else {
+                                    theme.ink_muted
+                                })
+                                .into_any_element(),
+                        };
+                        self.menu_row(
+                            ("action", at),
+                            selected,
+                            label,
+                            Some(trailing),
+                            theme,
+                            cx,
+                            move |this, window, cx| this.run_action(action, window, cx),
+                        )
+                    })
+                    .collect()
+            }
+        };
         Some(
             div()
                 .absolute()
@@ -1499,49 +1846,57 @@ impl Panel {
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.close_menu(window, cx);
                 }))
-                .children(menu.actions().iter().enumerate().map(|(at, &action)| {
-                    let selected = chosen == Some(at);
-                    let label = self
-                        .catalog
-                        .t(action.label_key(item.pinned, self.paste_allowed))
-                        .to_owned();
-                    div().w_full().px(px(4.)).child(
-                        div()
-                            .id(("action", at))
-                            .w_full()
-                            .h(px(ROW_HEIGHT))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .rounded(px(6.))
-                            .text_size(px(13.))
-                            .map(|row| {
-                                if selected {
-                                    row.bg(theme.marker).text_color(theme.marker_ink)
-                                } else {
-                                    row.text_color(theme.ink)
-                                }
-                            })
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                if *hovered && let Some(menu) = this.menu.as_mut() {
-                                    menu.select(at);
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run_action(action, window, cx);
-                            }))
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            .child(
-                                keycap(action.shortcut(), theme)
-                                    .flex_none()
-                                    .text_size(px(11.)),
-                            ),
-                    )
-                }))
+                .children(rows)
                 .into_any_element(),
         )
+    }
+
+    /// Une ligne du Menu d'actions ou du sélecteur de Collection : le survol la choisit,
+    /// le clic l'exécute.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_row(
+        &self,
+        id: (&'static str, usize),
+        selected: bool,
+        label: String,
+        trailing: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let at = id.1;
+        div()
+            .w_full()
+            .px(px(4.))
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .map(|row| {
+                        if selected {
+                            row.bg(theme.marker).text_color(theme.marker_ink)
+                        } else {
+                            row.text_color(theme.ink)
+                        }
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && let Some(menu) = this.menu.as_mut() {
+                            menu.select(at);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(trailing),
+            )
+            .into_any_element()
     }
 
     /// Repère de défilement : montre qu'il y a plus de lignes et où l'on se trouve.
@@ -1596,8 +1951,10 @@ impl Panel {
             .map(|image| format::dimensions(image.width, image.height));
         let size = self.displayed_size(item);
         let shown = usize::from(self.reveal.preview_shows(item));
-        let facts =
-            3 + shown * (1 + usize::from(dimensions.is_some()) + usize::from(size.is_some()));
+        let collection = item.collection.and_then(|id| self.collection_name(id));
+        let facts = 3
+            + usize::from(collection.is_some())
+            + shown * (1 + usize::from(dimensions.is_some()) + usize::from(size.is_some()));
         div()
             .flex_1()
             .min_w_0()
@@ -1658,6 +2015,14 @@ impl Panel {
                                 )
                             }))
                     })
+                    // Le nom de la Collection est celui de l'utilisateur, pas le contenu :
+                    // il reste visible pour un Élément sensible masqué.
+                    .children(collection.map(|name| {
+                        fact(
+                            "preview.collection",
+                            div().truncate().child(name.to_owned()).into_any_element(),
+                        )
+                    }))
                     .child(fact(
                         "preview.uses",
                         div().child(item.uses.to_string()).into_any_element(),
@@ -1687,6 +2052,8 @@ impl Panel {
             ("search.none", "search.none_hint")
         } else if self.filter == Filter::Pinned {
             ("filter.no_pins", "filter.no_pins_hint")
+        } else if matches!(self.filter, Filter::Collection(_)) {
+            ("collection.empty", "collection.empty_hint")
         } else {
             ("filter.none", "filter.none_hint")
         };
@@ -2192,7 +2559,13 @@ fn to_hsla(color: Rgba) -> Hsla {
     .into()
 }
 
-/// Libellé de la pastille d'un Filtre.
+/// Place parmi les enfants de la bande des Filtres de la pastille `at` : un filet
+/// sépare les Filtres fixes des Collections.
+fn chip_child(at: usize) -> usize {
+    if at < Filter::ALL.len() { at } else { at + 1 }
+}
+
+/// Libellé de la pastille d'un Filtre fixe (une Collection s'affiche sous son nom).
 fn filter_label(filter: Filter) -> &'static str {
     match filter {
         Filter::All => "filter.all",
@@ -2201,6 +2574,7 @@ fn filter_label(filter: Filter) -> &'static str {
         Filter::Images => "filter.images",
         Filter::Files => "filter.files",
         Filter::Pinned => "filter.pinned",
+        Filter::Collection(_) => "preview.collection",
     }
 }
 
@@ -2242,6 +2616,7 @@ mod tests {
             image: None,
             byte_size: 28,
             extra_size: 0,
+            collection: None,
             pinned: false,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),
@@ -2325,6 +2700,7 @@ mod tests {
             image: None,
             byte_size: text.len() as u64,
             extra_size: 0,
+            collection: None,
             pinned: false,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),
@@ -2357,6 +2733,7 @@ mod tests {
             }),
             byte_size: 0,
             extra_size: 0,
+            collection: None,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),
             last_copied_at: pasty_core::Timestamp(0),
@@ -2414,6 +2791,16 @@ mod tests {
     }
 
     #[test]
+    fn collection_chips_come_after_the_separator() {
+        let fixed = Filter::ALL.len();
+        assert_eq!(chip_child(0), 0);
+        assert_eq!(chip_child(fixed - 1), fixed - 1);
+        // Le filet occupe la place `fixed` : la première Collection vient juste après.
+        assert_eq!(chip_child(fixed), fixed + 1);
+        assert_eq!(chip_child(fixed + 2), fixed + 3);
+    }
+
+    #[test]
     fn app_monograms_use_the_first_letter() {
         assert_eq!(monogram("mail").as_deref(), Some("M"));
         assert_eq!(monogram("  1Password").as_deref(), Some("1"));
@@ -2444,6 +2831,7 @@ mod tests {
             image: None,
             byte_size: 6,
             extra_size: 0,
+            collection: None,
             pinned: false,
             app: None,
             first_copied_at: pasty_core::Timestamp(0),

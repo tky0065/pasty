@@ -7,7 +7,7 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 
-use crate::kind::ItemKind;
+use crate::{collection::CollectionId, kind::ItemKind};
 
 /// Instant, en millisecondes depuis l'époque Unix (UTC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,6 +100,9 @@ pub struct Item {
     pub sensitive: bool,
     /// Épingle : l'Élément reste en tête du Panneau et échappe à la Rétention.
     pub pinned: bool,
+    /// La Collection où l'utilisateur l'a rangé, s'il l'a fait : il échappe alors à la
+    /// Rétention.
+    pub collection: Option<CollectionId>,
 }
 
 impl Item {
@@ -213,6 +216,7 @@ mod tests {
             image: None,
             byte_size: 7,
             extra_size: 0,
+            collection: None,
             app: Some(AppSource {
                 bundle_id: Some("com.apple.Safari".into()),
                 name: "Safari".into(),

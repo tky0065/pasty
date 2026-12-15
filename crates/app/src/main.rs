@@ -27,8 +27,8 @@ use std::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
 use pasty_core::{
-    AppSource, ItemId, PasteFormat, Representation, Thumbnail, Timestamp, resolve_language,
-    thumbnail,
+    AppSource, Collection, CollectionId, ItemId, PasteFormat, Representation, Thumbnail, Timestamp,
+    resolve_language, thumbnail,
 };
 use pasty_platform::{
     Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
@@ -343,6 +343,29 @@ impl History {
         }
     }
 
+    /// Range l'Élément `id` dans une Collection, ou l'en retire (Menu d'actions).
+    fn set_collection(&mut self, id: ItemId, collection: Option<CollectionId>) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        match store.set_collection(id, collection) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("pasty : Collection non enregistrée : {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Crée la Collection `name`, ou retrouve celle qui porte déjà ce nom.
+    fn create_collection(&mut self, name: &str) -> Option<Collection> {
+        let store = self.store.as_mut()?;
+        store
+            .create_collection(name, Timestamp::now())
+            .inspect_err(|error| eprintln!("pasty : Collection non créée : {error:#}"))
+            .ok()
+    }
+
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau).
     fn delete(&mut self, id: ItemId) -> bool {
         let Some(store) = self.store.as_mut() else {
@@ -371,9 +394,20 @@ impl History {
                 None
             })
             .unwrap_or_default();
+        let collections = self
+            .store
+            .as_ref()
+            .map(Store::collections)
+            .transpose()
+            .unwrap_or_else(|error| {
+                eprintln!("pasty : lecture des Collections impossible : {error:#}");
+                None
+            })
+            .unwrap_or_default();
         PanelContent {
             available: self.store.is_some(),
             items,
+            collections,
             icons: self.icons.clone(),
             today: Timestamp::now().local_date(),
         }
@@ -544,6 +578,14 @@ async fn run_event_loop(
         pinner: {
             let history = history.clone();
             Rc::new(move |id, pinned| history.borrow_mut().set_pinned(id, pinned))
+        },
+        collector: {
+            let history = history.clone();
+            Rc::new(move |id, collection| history.borrow_mut().set_collection(id, collection))
+        },
+        creator: {
+            let history = history.clone();
+            Rc::new(move |name: &str| history.borrow_mut().create_collection(name))
         },
         reader: {
             let history = history.clone();
