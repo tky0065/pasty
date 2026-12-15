@@ -315,9 +315,9 @@ impl Store {
     }
 
     /// Applique la Rétention enregistrée à l'instant `now` : supprime les Éléments
-    /// trop anciens (Éléments sensibles de plus de 24 h compris) puis les plus anciens tant que le plafond est dépassé, avec leurs
-    /// binaires. Épingles et Collections sont épargnées. Renvoie le nombre d'Éléments
-    /// supprimés.
+    /// trop anciens (Éléments sensibles de plus de 24 h compris) puis les plus anciens
+    /// tant que le plafond est dépassé, avec leurs binaires. Épingles et Collections
+    /// sont épargnées. Renvoie le nombre d'Éléments supprimés.
     pub fn apply_retention(&mut self, now: Timestamp) -> Result<usize> {
         let policy = self.retention_policy()?;
         let doomed = items_to_delete(&self.retention_candidates()?, policy, now);
@@ -421,6 +421,9 @@ impl Store {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
+             -- Un Élément supprimé (secret de plus de 24 h) ne reste pas dans les pages
+             -- libres du fichier.
+             PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
              INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1);",
         )?;
@@ -1137,6 +1140,20 @@ mod tests {
             texts(&store),
             ["secret récent", "secret épinglé", "ordinaire"]
         );
+    }
+
+    #[test]
+    fn pasting_a_sensitive_item_counts_as_a_copy_for_its_24_hours() {
+        // Décision du plan : un collage remet le secret dans le presse-papiers, comme
+        // une copie ; ses 24 h repartent de là.
+        let mut store = Store::open_in_memory().unwrap();
+        let secret = capture_sensitive(&mut store, "secret", 30);
+        store
+            .use_for_paste(secret, Timestamp(NOW.0 - 2 * DAY / 24))
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.apply_retention(NOW).unwrap(), 0);
+        assert_eq!(store.apply_retention(Timestamp(NOW.0 + DAY)).unwrap(), 1);
     }
 
     #[test]

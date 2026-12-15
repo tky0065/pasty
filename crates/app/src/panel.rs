@@ -11,9 +11,9 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 use chrono::NaiveDate;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
-    ListAlignment, ListState, Modifiers, ModifiersChangedEvent, SharedString, Subscription, Window,
-    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list,
-    prelude::*, px, size,
+    ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent, SharedString,
+    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions,
+    div, img, list, prelude::*, px, size,
 };
 use pasty_core::{Item, ItemId};
 use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
@@ -478,12 +478,15 @@ impl Panel {
                             ))
                             .into_any_element(),
                     ))
-                    .child(fact(
-                        "preview.size",
-                        div()
-                            .child(format::size(item.byte_size, catalog))
-                            .into_any_element(),
-                    ))
+                    // La taille d'un secret masqué trahirait sa longueur.
+                    .when(self.reveal.preview_shows(item), |facts| {
+                        facts.child(fact(
+                            "preview.size",
+                            div()
+                                .child(format::size(item.byte_size, catalog))
+                                .into_any_element(),
+                        ))
+                    })
                     .child(fact(
                         "preview.uses",
                         div().child(item.uses.to_string()).into_any_element(),
@@ -595,6 +598,11 @@ impl Render for Panel {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::paste_selected))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.reveal.mouse_moved() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

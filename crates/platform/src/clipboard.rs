@@ -4,15 +4,12 @@ use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::{NSImage, NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSSize, NSString};
 
-use pasty_core::{SENSITIVE_MARKERS, is_sensitive_marker};
+use pasty_core::{CONCEALED_MARKER, is_sensitive_marker};
 
 use crate::focus::is_other_app;
 
 /// Type uniforme du texte brut dans le presse-papiers (`NSPasteboardTypeString`).
 const PLAIN_TEXT_TYPE: &str = "public.utf8-plain-text";
-
-/// Marqueur de contenu confidentiel (convention nspasteboard.org).
-const CONCEALED_TYPE: &str = SENSITIVE_MARKERS[0];
 
 /// Côté visé des icônes d'apps, en pixels (16 pt en Retina, avec de la marge).
 pub const ICON_PIXELS: isize = 64;
@@ -145,15 +142,18 @@ impl ClipboardWatcher {
     /// l'a refusé.
     pub fn write_text(&mut self, text: &str, concealed: bool) -> bool {
         self.pasteboard.clearContents();
-        let mut written = self.pasteboard.setString_forType(
-            &NSString::from_str(text),
-            &NSString::from_str(PLAIN_TEXT_TYPE),
-        );
-        if written && concealed {
-            written = self
-                .pasteboard
-                .setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED_TYPE));
-        }
+        // Le marqueur d'abord : un secret ne doit jamais se retrouver dans le
+        // presse-papiers sans lui.
+        let marked = !concealed
+            || self.pasteboard.setString_forType(
+                &NSString::from_str(""),
+                &NSString::from_str(CONCEALED_MARKER),
+            );
+        let written = marked
+            && self.pasteboard.setString_forType(
+                &NSString::from_str(text),
+                &NSString::from_str(PLAIN_TEXT_TYPE),
+            );
         self.tracker.sync(self.pasteboard.changeCount());
         written
     }

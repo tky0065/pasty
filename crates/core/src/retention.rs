@@ -107,9 +107,9 @@ pub struct RetentionCandidate {
 }
 
 /// Les Éléments à supprimer à l'instant `now` : d'abord ceux strictement plus anciens
-/// que la durée (24 h au plus pour un Élément sensible), puis, tant que la taille totale dépasse le plafond, les plus anciens
-/// des restants. Les Éléments exemptés comptent dans la taille totale mais ne sont
-/// jamais supprimés.
+/// que la durée (24 h au plus pour un Élément sensible), puis, tant que la taille
+/// totale dépasse le plafond, les plus anciens des restants. Les Éléments exemptés
+/// comptent dans la taille totale mais ne sont jamais supprimés.
 pub fn items_to_delete(
     candidates: &[RetentionCandidate],
     policy: RetentionPolicy,

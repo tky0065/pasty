@@ -187,8 +187,8 @@ Icône d'App, résumé sur une ligne tronquée (13 pt), 32 pt de haut.
 ### Élément sensible masqué
 Un Élément sensible (mot de passe, code à usage unique : ADR 0004) se lit « •••••••• », huit puces quelle que soit la longueur du secret.
 - **Ligne :** les puces en encre atténuée au repos, en `marker-ink` une fois sélectionnée ; l'icône d'App source reste visible pour reconnaître l'Élément.
-- **Aperçu :** les mêmes puces en 13/20, puis, 8 pt dessous, l'indice 12/18 atténué « Élément sensible : survolez-le ou maintenez ⌥ pour l'afficher. » Les faits restent affichés.
-- **Révélation :** survoler la ligne montre la ligne (et l'aperçu si elle est sélectionnée) ; survoler le contenu de l'aperçu montre l'aperçu ; maintenir ⌥ seul montre l'Élément sélectionné. Quitter l'Élément (souris sortie, ⌥ relâché, sélection déplacée) le masque à nouveau, sans transition. Aucune couleur ni icône de cadenas : les puces suffisent.
+- **Aperçu :** les mêmes puces en 13/20, puis, 8 pt dessous, l'indice 12/18 atténué « Élément sensible : survolez-le ou maintenez ⌥ pour l'afficher. » Les faits restent affichés, sauf Taille, masquée avec le contenu (elle trahirait la longueur du secret).
+- **Révélation :** le survol ne compte qu'après un premier mouvement de souris dans le Panneau ; survoler la ligne montre la ligne (et l'aperçu si elle est sélectionnée) ; survoler le contenu de l'aperçu montre l'aperçu ; maintenir ⌥ seul montre l'Élément sélectionné. Quitter l'Élément (souris sortie, ⌥ relâché, sélection déplacée) le masque à nouveau, sans transition. Aucune couleur ni icône de cadenas : les puces suffisent.
 - **Barre d'aide :** `⌥ Afficher` s'ajoute après `↑ ↓ Parcourir` quand l'Élément sélectionné est sensible.
 
 ### En-tête de jour

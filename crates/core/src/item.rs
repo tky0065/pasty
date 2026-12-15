@@ -100,10 +100,10 @@ impl Item {
 /// Types du presse-papiers par lesquels macOS ou l'app source signalent une copie
 /// confidentielle (convention nspasteboard.org) : 1Password, Trousseau, codes à usage
 /// unique…
-pub const SENSITIVE_MARKERS: [&str; 2] = [
-    "org.nspasteboard.ConcealedType",
-    "org.nspasteboard.TransientType",
-];
+pub const SENSITIVE_MARKERS: [&str; 2] = [CONCEALED_MARKER, "org.nspasteboard.TransientType"];
+
+/// Marqueur d'un contenu confidentiel, que pasty remet en recollant un Élément sensible.
+pub const CONCEALED_MARKER: &str = "org.nspasteboard.ConcealedType";
 
 /// Vrai si une copie portant ces types doit devenir un Élément sensible.
 pub fn is_sensitive_marker<S: AsRef<str>>(types: &[S]) -> bool {
