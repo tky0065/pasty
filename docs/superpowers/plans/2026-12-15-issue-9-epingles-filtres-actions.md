@@ -62,6 +62,11 @@ Verdict : « prêt après corrections ».
 - **Contre-revue (fable, 942345c) :** « prêt » ; corrections confirmées, sans régression, variables de capture inactives en release. Dernier mineur (commentaire de `PanelContent::items`) corrigé.
 - Points vérifiés sans défaut par la revue : colonnes SQL, `set_pinned`, combinaison Filtre/recherche (jamais de `narrows` à travers un changement de Filtre), alignement de l'index, Éléments sensibles, liaisons clavier sans conflit avec le champ, catalogues.
 
+## Fusion de #11 (OCR, 60e50a6)
+
+- Conflits résolus en gardant les deux : `Store::recent` lit l'Épingle (colonne 10), puis les binaires (11 à 15), la taille des Représentations (16) et le texte OCR (17), avec la jointure `image_texts` limitée aux Éléments non sensibles et l'ordre Épingles d'abord ; `Panel::refresh` garde `search_index` de #11 et le Filtre qui choisit les candidats.
+- Test ajouté : le texte lu dans une image est trouvé sous « Images » et « Épingles », jamais sous « Texte », et une image sensible n'est jamais trouvée.
+
 ## Essais manuels restants
 
 Interdiction de toute frappe ou clic simulé sur cette machine : à faire à la main.

@@ -1,6 +1,9 @@
 //! L'Élément : une chose copiée, avec son App source, ses dates et ses Utilisations.
 
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 
@@ -65,6 +68,9 @@ pub struct ImageFiles {
     /// Dimensions en pixels ; zéro si l'image n'a pas pu être décodée.
     pub width: u32,
     pub height: u32,
+    /// Texte lu dans l'image sur la machine (Vision), pour la recherche ; vide tant
+    /// qu'elle n'a pas été lue, ou si elle ne contient pas de texte.
+    pub recognized_text: String,
 }
 
 /// Une chose copiée par l'utilisateur : du texte, une image ou des fichiers.
@@ -129,10 +135,22 @@ impl Item {
         }
     }
 
-    /// Le texte que la recherche plein texte peut lire : aucun pour un Élément sensible,
-    /// qu'on ne doit pas retrouver en tapant une partie du secret.
-    pub fn searchable_text(&self) -> Option<&str> {
-        (!self.sensitive).then_some(self.text.as_str())
+    /// Le texte que la recherche plein texte peut lire : celui de l'Élément, suivi pour
+    /// une image du texte lu dedans. Aucun pour un Élément sensible, qu'on ne doit pas
+    /// retrouver en tapant une partie du secret.
+    pub fn searchable_text(&self) -> Option<Cow<'_, str>> {
+        if self.sensitive {
+            return None;
+        }
+        let recognized = self
+            .image
+            .as_ref()
+            .map_or("", |image| image.recognized_text.as_str());
+        Some(match (self.text.is_empty(), recognized.is_empty()) {
+            (_, true) => Cow::Borrowed(self.text.as_str()),
+            (true, false) => Cow::Borrowed(recognized),
+            (false, false) => Cow::Owned(format!("{}\n{recognized}", self.text)),
+        })
     }
 }
 
@@ -291,7 +309,49 @@ mod tests {
     #[test]
     fn sensitive_items_are_not_searchable() {
         let mut it = item(1);
-        assert_eq!(it.searchable_text(), Some("bonjour"));
+        assert_eq!(it.searchable_text().as_deref(), Some("bonjour"));
+        it.sensitive = true;
+        assert_eq!(it.searchable_text(), None);
+    }
+
+    fn image(text: &str, recognized: &str) -> Item {
+        let mut it = item(1);
+        it.kind = ItemKind::Image;
+        it.text = text.into();
+        it.image = Some(ImageFiles {
+            content: PathBuf::from("/tmp/1.bin"),
+            byte_size: 10,
+            thumbnail: None,
+            width: 0,
+            height: 0,
+            recognized_text: recognized.into(),
+        });
+        it
+    }
+
+    #[test]
+    fn the_text_read_in_an_image_is_searchable() {
+        assert_eq!(
+            image("", "Facture n° 118").searchable_text().as_deref(),
+            Some("Facture n° 118")
+        );
+        assert_eq!(
+            image("https://exemple.fr/f.png", "Facture")
+                .searchable_text()
+                .as_deref(),
+            Some("https://exemple.fr/f.png\nFacture")
+        );
+        assert_eq!(
+            image("https://exemple.fr/f.png", "")
+                .searchable_text()
+                .as_deref(),
+            Some("https://exemple.fr/f.png")
+        );
+    }
+
+    #[test]
+    fn the_text_read_in_a_sensitive_image_is_never_searchable() {
+        let mut it = image("", "Code 123456");
         it.sensitive = true;
         assert_eq!(it.searchable_text(), None);
     }

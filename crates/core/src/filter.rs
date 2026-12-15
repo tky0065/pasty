@@ -138,6 +138,7 @@ mod tests {
             thumbnail: None,
             width: 2,
             height: 2,
+            recognized_text: "Facture 42 du fournisseur".into(),
         });
         let mut pinned = item(ItemKind::Text, "signature");
         pinned.pinned = true;
@@ -217,11 +218,11 @@ mod tests {
     fn a_filter_combines_with_the_search() {
         use crate::{Index, Query};
         let items = history();
-        let index = Index::new(
-            items
-                .iter()
-                .map(|item| item.searchable_text().unwrap_or("")),
-        );
+        let texts: Vec<String> = items
+            .iter()
+            .map(|item| item.searchable_text().unwrap_or_default().into_owned())
+            .collect();
+        let index = Index::new(texts.iter().map(String::as_str));
         let query = Query::new("a");
         let text = query.rank_among(&index, listed(&items, Filter::Text));
         assert!(!text.is_empty());
@@ -239,6 +240,38 @@ mod tests {
             Query::new("zzz")
                 .rank_among(&index, listed(&items, Filter::All))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_images_filter_finds_the_text_read_in_an_image() {
+        use crate::{Index, Query};
+        let mut items = history();
+        // Une image sensible n'est jamais lue par la recherche, même sous « Images ».
+        let mut secret = items[2].clone();
+        secret.id = ItemId(9);
+        secret.sensitive = true;
+        items.push(secret);
+        let texts: Vec<String> = items
+            .iter()
+            .map(|item| item.searchable_text().unwrap_or_default().into_owned())
+            .collect();
+        let index = Index::new(texts.iter().map(String::as_str));
+        let query = Query::new("fournisseur");
+        assert_eq!(
+            query.rank_among(&index, listed(&items, Filter::Images)),
+            vec![2]
+        );
+        assert!(
+            query
+                .rank_among(&index, listed(&items, Filter::Text))
+                .is_empty()
+        );
+        // Épinglée, l'image reste trouvée sous « Épingles ».
+        items[2].pinned = true;
+        assert_eq!(
+            query.rank_among(&index, listed(&items, Filter::Pinned)),
+            vec![2]
         );
     }
 
