@@ -2,14 +2,18 @@
 //!
 //! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné
 //! (texte, image, ou icône et nom des fichiers). Espace l'agrandit à tout le Panneau.
-//! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
-//! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
+//! La bande du haut porte le champ de recherche, focalisé à l'ouverture : chaque frappe
+//! filtre l'Historique par recherche floue ([`pasty_core::Query`]) et surligne les
+//! correspondances. Celle du bas rappelle les raccourcis.
+//! ⏎ ou ⌘1…⌘9 collent un Élément dans l'app qui était au premier plan
+//! ([`Panel::paste`]) ; ⌘⌫ supprime l'Élément sélectionné.
 //! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
-//! maintient pas ⌥ ([`Reveal`]).
+//! maintient pas ⌥ ([`Reveal`]) ; la recherche ne lit jamais son texte.
 
 use std::{
     cell::RefCell,
     collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -18,13 +22,14 @@ use std::{
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent,
-    ObjectFit, Resource, RetainAllImageCache, SharedString, Subscription, Window, WindowBounds,
+    Action, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle,
+    Image, ImageFormat, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset,
+    ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent, ObjectFit, Resource,
+    RetainAllImageCache, SharedString, StyledText, Subscription, Window, WindowBounds,
     WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px,
     size,
 };
-use pasty_core::{ImageFiles, Item, ItemId, ItemKind};
+use pasty_core::{ImageFiles, Index, Item, ItemId, ItemKind, Query};
 use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
 
 use crate::{
@@ -32,17 +37,34 @@ use crate::{
     history::{Reveal, Row, Rows, Selection},
     i18n::Catalog,
     notice,
+    search_field::{QueryChanged, SearchField},
     theme::Theme,
 };
 
 actions!(
     panel,
-    [Dismiss, SelectNext, SelectPrevious, Paste, ToggleEnlarged]
+    [
+        Dismiss,
+        SelectNext,
+        SelectPrevious,
+        Paste,
+        DeleteSelected,
+        ToggleEnlarged
+    ]
 );
+
+/// ⌘1…⌘9 : coller le n-ième Élément affiché (à partir de 1).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = panel, no_json)]
+pub struct PasteNth(pub usize);
 
 /// Remet l'Élément donné dans le presse-papiers (texte complet) et compte l'Utilisation.
 /// Renvoie `false` si c'est impossible (Élément supprimé, presse-papiers refusé).
 pub type Copier = Rc<dyn Fn(ItemId) -> bool>;
+
+/// Supprime l'Élément donné de l'Historique, avec ses binaires. Renvoie `false` si la
+/// suppression a échoué : il reste alors affiché.
+pub type Deleter = Rc<dyn Fn(ItemId) -> bool>;
 
 /// Attente maximale du retour de l'app précédente au premier plan avant ⌘V.
 const FRONTMOST_POLL: Duration = Duration::from_millis(10);
@@ -52,6 +74,10 @@ const PASTE_SETTLE: Duration = Duration::from_millis(30);
 
 /// Taille du Panneau en points.
 const PANEL_SIZE: (f32, f32) = (720., 460.);
+
+/// Variable d'environnement qui préremplit la recherche à l'ouverture (captures et
+/// essais manuels sans simuler de frappes).
+const SEARCH_VAR: &str = "PASTY_SEARCH";
 
 /// Contexte des raccourcis clavier propres au Panneau.
 const KEY_CONTEXT: &str = "Panel";
@@ -77,6 +103,10 @@ const MAX_FILE_ROWS: usize = 200;
 pub const PREVIEW_CHARS: usize = 20_000;
 /// Longueur maximale du résumé d'une ligne de la liste.
 const ROW_CHARS: usize = 200;
+/// Quand la première correspondance arrive après ce nombre de caractères, le résumé
+/// commence un peu avant elle (précédé de « … ») pour qu'elle reste visible.
+const ROW_LEAD_MAX: usize = 24;
+const ROW_LEAD: usize = 12;
 /// Ce qu'affiche un Élément sensible masqué : toujours la même longueur, pour ne pas
 /// trahir celle du secret.
 const MASK: &str = "••••••••";
@@ -96,15 +126,27 @@ pub struct PanelContent {
 
 /// Vue racine du Panneau.
 pub struct Panel {
-    focus: FocusHandle,
+    search: Entity<SearchField>,
     catalog: Rc<Catalog>,
     previous_app: Option<PreviousApp>,
     copier: Copier,
+    deleter: Deleter,
     /// Permission Accessibilité à l'ouverture : ⏎ colle, ou copie seulement.
     paste_allowed: bool,
     /// Vrai pendant l'aperçu agrandi (Espace).
     enlarged: bool,
     content: PanelContent,
+    /// Focus du Panneau pendant l'aperçu agrandi, quand le champ de recherche est caché.
+    focus: FocusHandle,
+    /// Recherche en cours ; vide, tout l'Historique est affiché par jour.
+    query: Query,
+    /// Textes préparés pour la recherche : construits en arrière-plan à l'ouverture, ou
+    /// à la première frappe s'ils ne sont pas encore prêts.
+    index: Option<Index>,
+    /// Compte les suppressions : un index construit avant l'une d'elles est périmé.
+    deletions: usize,
+    /// Indices dans `content.items` des Éléments affichés, dans l'ordre de la liste.
+    visible: Vec<usize>,
     /// Images affichées (vignettes, aperçus), libérées à la fermeture du Panneau.
     images: Entity<RetainAllImageCache>,
     /// Icônes Finder des fichiers déjà affichés, demandées une fois par chemin. GPUI
@@ -116,10 +158,11 @@ pub struct Panel {
     /// Taille totale des fichiers d'un Élément, lue une fois sur le disque.
     file_sizes: RefCell<HashMap<ItemId, Option<u64>>>,
     rows: Rows,
+    /// Place dans la liste affichée (indice dans `visible`).
     selection: Selection,
     reveal: Reveal,
     list: ListState,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Panel {
@@ -130,8 +173,28 @@ impl Panel {
             KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
             KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
             KeyBinding::new("enter", Paste, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-backspace", DeleteSelected, Some(KEY_CONTEXT)),
             KeyBinding::new("space", ToggleEnlarged, Some(KEY_CONTEXT)),
         ]);
+        const DIGITS: [&str; 9] = [
+            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+        ];
+        // Deux liaisons par chiffre : la touche « 1 » telle quelle (QWERTY), et son
+        // équivalent dans la disposition du clavier au lancement. En AZERTY, ⌘ + la
+        // touche du 1 donne « ⌘& » : l'équivalent la rattache à ⌘1.
+        let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
+            .ok()
+            .map(Rc::new);
+        let mut digits = Vec::new();
+        for (keys, n) in DIGITS.iter().zip(1..) {
+            digits.push(KeyBinding::new(keys, PasteNth(n), Some(KEY_CONTEXT)));
+            match KeyBinding::load(keys, Box::new(PasteNth(n)), context.clone(), true, None, cx) {
+                Ok(binding) => digits.push(binding),
+                Err(error) => eprintln!("pasty : raccourci {keys} indisponible : {error}"),
+            }
+        }
+        cx.bind_keys(digits);
+        SearchField::bind_keys(cx);
     }
 
     /// Options de la fenêtre : flottante au-dessus des autres apps, sans barre de titre, centrée.
@@ -147,17 +210,33 @@ impl Panel {
     }
 
     /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus et
-    /// où coller ; `copier` remet un Élément dans le presse-papiers.
+    /// où coller ; `copier` remet un Élément dans le presse-papiers, `deleter` le
+    /// supprime de l'Historique.
     pub fn new(
         content: PanelContent,
         catalog: Rc<Catalog>,
         previous_app: Option<PreviousApp>,
         copier: Copier,
+        deleter: Deleter,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Panel {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        let placeholder = catalog.t("search.placeholder").to_owned();
+        let search = cx.new(|cx| SearchField::new(placeholder, cx));
+        // On tape tout de suite : le champ a le focus dès l'ouverture.
+        let field_focus = search.read(cx).focus_handle().clone();
+        window.focus(&field_focus, cx);
+        let searching = cx.subscribe_in(
+            &search,
+            window,
+            |panel, search, _: &QueryChanged, window, cx| {
+                let query = Query::new(search.read(cx).text());
+                panel.set_query(query, window, cx);
+            },
+        );
+        if let Some(query) = std::env::var(SEARCH_VAR).ok().filter(|q| !q.is_empty()) {
+            search.update(cx, |field, cx| field.set_text(&query, cx));
+        }
         // Un clic hors du Panneau (perte d'activation) le ferme ; l'utilisateur a déjà
         // choisi où va le focus, on ne le déplace donc pas.
         let activation = cx.observe_window_activation(window, |_, window, _| {
@@ -167,17 +246,38 @@ impl Panel {
         });
         // Passer du clair au sombre pendant que le Panneau est ouvert le redessine.
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
-        let rows = Rows::new(&content.items, content.today);
+        // Préparer la recherche sans retarder l'ouverture ni la première frappe.
+        let texts: Vec<String> = content
+            .items
+            .iter()
+            .map(|item| searchable(item).to_owned())
+            .collect();
+        cx.spawn(async move |panel, cx| {
+            let index = cx
+                .background_spawn(async move { Index::new(texts.iter().map(String::as_str)) })
+                .await;
+            panel
+                .update(cx, |panel, _| {
+                    if panel.index.is_none() && panel.deletions == 0 {
+                        panel.index = Some(index);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+        let rows = Rows::by_day(&content.items, content.today);
         let list = ListState::new(rows.rows.len(), ListAlignment::Top, px(200.));
         // Le repère de défilement est dessiné par le Panneau : le redessiner à chaque
         // défilement de la liste.
         let panel = cx.entity_id();
         list.set_scroll_handler(move |_, _, cx| cx.notify(panel));
         Panel {
-            focus,
+            search,
+            focus: cx.focus_handle(),
             catalog,
             previous_app,
             copier,
+            deleter,
             paste_allowed: accessibility_granted(),
             enlarged: false,
             images: RetainAllImageCache::new(cx),
@@ -185,11 +285,64 @@ impl Panel {
             file_exists: RefCell::default(),
             file_sizes: RefCell::default(),
             selection: Selection::new(content.items.len()),
+            query: Query::new(""),
+            index: None,
+            deletions: 0,
+            visible: (0..content.items.len()).collect(),
             reveal: Reveal::default(),
             content,
             rows,
             list,
-            _subscriptions: [activation, appearance],
+            _subscriptions: [activation, appearance, searching],
+        }
+    }
+
+    /// Filtre l'Historique avec une nouvelle recherche ; la sélection revient en tête.
+    /// Une requête qui prolonge la précédente ne reclasse que ses résultats.
+    fn set_query(&mut self, query: Query, window: &mut Window, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        let before = self.preview_image();
+        let candidates = query
+            .narrows(&self.query)
+            .then(|| std::mem::take(&mut self.visible));
+        self.query = query;
+        self.refresh(0, candidates, false);
+        self.forget_image(before, window, cx);
+        cx.notify();
+    }
+
+    /// Recalcule la liste affichée, parmi `candidates` si elles sont données, et place
+    /// la sélection à la place `selected`. Avec `keep_scroll`, la liste reste où elle
+    /// était (après une suppression) au lieu de remonter en tête.
+    fn refresh(&mut self, selected: usize, candidates: Option<Vec<usize>>, keep_scroll: bool) {
+        let scroll = keep_scroll.then(|| self.list.logical_scroll_top());
+        let items = &self.content.items;
+        if self.query.is_empty() {
+            self.visible = (0..items.len()).collect();
+            self.rows = Rows::by_day(items, self.content.today);
+        } else {
+            let index = self
+                .index
+                .get_or_insert_with(|| Index::new(items.iter().map(searchable)));
+            self.visible = match candidates {
+                Some(candidates) => self.query.rank_among(index, candidates),
+                None => self.query.rank(index),
+            };
+            self.rows = Rows::ranked(self.visible.len());
+        }
+        self.list.reset(self.rows.rows.len());
+        if let Some(scroll) = scroll.filter(|_| !self.rows.rows.is_empty()) {
+            self.list.scroll_to(ListOffset {
+                item_ix: scroll.item_ix.min(self.rows.rows.len() - 1),
+                ..scroll
+            });
+        }
+        self.selection = Selection::at(self.visible.len(), selected);
+        self.reveal.select(self.selected_id());
+        if let Some(index) = self.selection.index() {
+            self.list.scroll_to_reveal_item(self.reveal_row(index));
         }
     }
 
@@ -204,8 +357,8 @@ impl Panel {
         }
     }
 
-    /// Colle l'Élément d'indice `index` de la liste affichée : point d'entrée unique du
-    /// collage (⏎, et plus tard ⌘1…⌘9).
+    /// Colle l'Élément d'indice `index` de l'Historique : point d'entrée unique du
+    /// collage (⏎ et ⌘1…⌘9).
     ///
     /// L'Élément est remis dans le presse-papiers, le Panneau se ferme et l'app
     /// précédente revient au premier plan. Avec la permission Accessibilité, pasty y
@@ -232,24 +385,76 @@ impl Panel {
     }
 
     fn paste_selected(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.selection.index() {
+        if let Some(&index) = self.selection.index().and_then(|at| self.visible.get(at)) {
             self.paste(index, window, cx);
         }
+    }
+
+    fn paste_nth(&mut self, action: &PasteNth, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&index) = nth_visible(&self.visible, action.0) {
+            self.paste(index, window, cx);
+        }
+    }
+
+    /// ⌘⌫ : supprime l'Élément sélectionné ; la sélection passe au suivant.
+    fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.selection.index() else {
+            return;
+        };
+        let index = self.visible[at];
+        if !(self.deleter)(self.content.items[index].id) {
+            return;
+        }
+        let before = self.preview_image();
+        self.content.items.remove(index);
+        self.deletions += 1;
+        if let Some(search) = self.index.as_mut() {
+            search.remove(index);
+        }
+        self.refresh(at, None, true);
+        self.forget_image(before, window, cx);
+        if self.enlarged && self.selected_item().is_none() {
+            self.set_enlarged(false, window, cx);
+        }
+        cx.notify();
     }
 
     /// Échap réduit d'abord l'aperçu agrandi, puis ferme le Panneau.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.enlarged {
-            self.enlarged = false;
-            cx.notify();
+            self.set_enlarged(false, window, cx);
         } else {
             self.close(window, cx);
         }
     }
 
-    /// Espace ouvre ou ferme l'aperçu agrandi de l'Élément sélectionné.
-    fn toggle_enlarged(&mut self, _: &ToggleEnlarged, _: &mut Window, cx: &mut Context<Self>) {
-        self.enlarged = !self.enlarged && self.selected_item().is_some();
+    /// Espace ouvre ou ferme l'aperçu agrandi de l'Élément sélectionné. Pendant une
+    /// recherche, il tape une espace dans le champ.
+    fn toggle_enlarged(&mut self, _: &ToggleEnlarged, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enlarged && self.typing(cx) {
+            cx.propagate();
+            return;
+        }
+        let enlarged = !self.enlarged && self.selected_item().is_some();
+        self.set_enlarged(enlarged, window, cx);
+    }
+
+    /// Vrai dès que le champ de recherche contient autre chose que des espaces : Espace y tape alors une
+    /// espace au lieu d'agrandir l'aperçu.
+    fn typing(&self, cx: &App) -> bool {
+        !self.search.read(cx).text().trim().is_empty()
+    }
+
+    /// Ouvre ou ferme l'aperçu agrandi. Le champ de recherche, remplacé par le libellé
+    /// de l'Élément, cède le focus au Panneau, puis le reprend au retour.
+    fn set_enlarged(&mut self, enlarged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.enlarged = enlarged;
+        let focus = if enlarged {
+            self.focus.clone()
+        } else {
+            self.search.read(cx).focus_handle().clone()
+        };
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -311,22 +516,39 @@ impl Panel {
         self.selected_item().map(|item| item.id)
     }
 
-    /// Fait défiler la liste jusqu'à l'Élément sélectionné. Pour le premier, on montre
-    /// aussi l'en-tête de son jour.
+    /// Fait défiler la liste jusqu'à l'Élément sélectionné.
     fn reveal_selection(&mut self, cx: &mut Context<Self>) {
         self.reveal.select(self.selected_id());
         if let Some(index) = self.selection.index() {
-            let row = self.rows.row_of_item[index];
-            let row = if index == 0 { 0 } else { row };
-            self.list.scroll_to_reveal_item(row);
+            self.list.scroll_to_reveal_item(self.reveal_row(index));
         }
         cx.notify();
+    }
+
+    /// Ligne à montrer pour l'Élément affiché `index` ; pour le premier, l'en-tête
+    /// au-dessus de lui (son jour, ou le nombre de résultats).
+    fn reveal_row(&self, index: usize) -> usize {
+        if index == 0 {
+            0
+        } else {
+            self.rows.row_of_item[index]
+        }
     }
 
     fn selected_item(&self) -> Option<&Item> {
         self.selection
             .index()
-            .and_then(|index| self.content.items.get(index))
+            .and_then(|at| self.visible.get(at))
+            .and_then(|&index| self.content.items.get(index))
+    }
+
+    /// Plages à surligner dans le texte de `item` pour la recherche en cours ; aucune
+    /// pour un Élément sensible, que la recherche ne lit pas.
+    fn highlights(&self, item: &Item) -> Vec<Range<usize>> {
+        match item.searchable_text() {
+            Some(text) if !self.query.is_empty() => self.query.highlights(text),
+            _ => Vec::new(),
+        }
     }
 
     fn render_row(
@@ -336,11 +558,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::for_appearance(window.appearance());
-        match self.rows.rows[row] {
-            // Chaque jour s'ouvre sur un filet, comme une nouvelle date dans un cahier.
-            // Les lignes d'une liste GPUI ignorent les marges : l'espace au-dessus du filet
-            // vient donc du rembourrage d'un conteneur.
-            Row::Day(bucket) => div()
+        let header = |row: usize, label: String| {
+            div()
                 .when(row > 0, |gap| gap.pt(px(8.)))
                 .child(
                     div()
@@ -353,16 +572,23 @@ impl Panel {
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.ink_muted)
-                        .child(format::day_header(
-                            bucket,
-                            self.content.today,
-                            &self.catalog,
-                        )),
+                        .child(label),
                 )
-                .into_any_element(),
-            Row::Item(index) => {
+                .into_any_element()
+        };
+        match self.rows.rows[row] {
+            // Chaque jour s'ouvre sur un filet, comme une nouvelle date dans un cahier.
+            // Les lignes d'une liste GPUI ignorent les marges : l'espace au-dessus du filet
+            // vient donc du rembourrage d'un conteneur.
+            Row::Day(bucket) => header(
+                row,
+                format::day_header(bucket, self.content.today, &self.catalog),
+            ),
+            Row::Results(count) => header(row, format::results(count, &self.catalog)),
+            Row::Item(at) => {
+                let index = self.visible[at];
                 let item = &self.content.items[index];
-                let selected = self.selection.index() == Some(index);
+                let selected = self.selection.index() == Some(at);
                 let masked = !self.reveal.row_shows(item);
                 let (background, ink) = match (selected, masked) {
                     (true, _) => (theme.marker, theme.marker_ink),
@@ -371,9 +597,9 @@ impl Panel {
                 };
                 let id = item.id;
                 let label = if masked {
-                    MASK.to_owned()
+                    StyledText::new(MASK)
                 } else {
-                    item_label(item, &self.catalog)
+                    self.row_text(item)
                 };
                 // La ligne occupe toute la largeur de la colonne, moins une marge : sans
                 // ce conteneur, la marge pousserait le surligneur hors de la colonne.
@@ -382,7 +608,7 @@ impl Panel {
                     .px(px(8.))
                     .child(
                         div()
-                            .id(("item", index))
+                            .id(("item", at))
                             .w_full()
                             .px(px(8.))
                             .h(px(ROW_HEIGHT))
@@ -393,9 +619,9 @@ impl Panel {
                             .bg(background)
                             .text_color(ink)
                             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(index, window, cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.select(at, window, cx)),
+                            )
                             .when(item.sensitive, |row| {
                                 row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     this.reveal.hover_row(id, *hovered);
@@ -417,6 +643,22 @@ impl Panel {
                     .into_any_element()
             }
         }
+    }
+
+    /// Résumé d'une ligne, correspondances de la recherche en semi-gras.
+    fn row_text(&self, item: &Item) -> StyledText {
+        if item.kind != ItemKind::Text {
+            return StyledText::new(item_label(item, &self.catalog));
+        }
+        let (text, ranges) = summary(&item.text, &self.highlights(item));
+        if text.is_empty() {
+            return StyledText::new(self.catalog.t("panel.blank").to_owned());
+        }
+        let style = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        StyledText::new(text).with_highlights(ranges.into_iter().map(|range| (range, style)))
     }
 
     /// Icône de l'App source, ou une pastille neutre si elle est inconnue.
@@ -761,7 +1003,7 @@ impl Panel {
                 .overflow_y_scroll()
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .child(preview_text(item))
+                .child(self.preview_text(item, theme))
                 .into_any_element(),
         }
     }
@@ -877,11 +1119,26 @@ impl Panel {
             )
     }
 
+    /// Contenu de l'aperçu ; les correspondances sont en semi-gras sur le fond des
+    /// touches (le surligneur reste réservé à la sélection).
+    fn preview_text(&self, item: &Item, theme: &Theme) -> StyledText {
+        let style = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            background_color: Some(theme.key),
+            ..Default::default()
+        };
+        let ranges = self.highlights(item);
+        StyledText::new(preview_text(item))
+            .with_highlights(ranges.into_iter().map(|range| (range, style)))
+    }
+
     fn render_empty(&self, theme: &Theme) -> impl IntoElement {
-        let (title, hint) = if self.content.available {
+        let (title, hint) = if !self.content.available {
+            ("panel.unavailable", "panel.unavailable_hint")
+        } else if self.content.items.is_empty() {
             ("panel.empty", "panel.empty_hint")
         } else {
-            ("panel.unavailable", "panel.unavailable_hint")
+            ("search.none", "search.none_hint")
         };
         div()
             .flex_1()
@@ -907,7 +1164,8 @@ impl Panel {
             )
     }
 
-    fn render_help(&self, theme: &Theme) -> impl IntoElement {
+    /// `typing` : le champ contient du texte, Espace y tape une espace.
+    fn render_help(&self, typing: bool, theme: &Theme) -> impl IntoElement {
         let hints = |keys: &[&str], label: &str| {
             div()
                 .flex()
@@ -930,9 +1188,11 @@ impl Panel {
             .bg(theme.shell)
             .text_size(px(11.))
             .text_color(theme.ink_muted)
-            .when(!self.content.items.is_empty(), |bar| {
+            .when(!self.visible.is_empty(), |bar| {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
                     .child(hint("↑ ↓", "help.navigate"))
+                    .child(hint("⌘1…9", "help.paste_nth"))
+                    .child(hint("⌘⌫", "help.delete"))
             })
             .when(
                 self.selected_item().is_some_and(|item| item.sensitive),
@@ -941,7 +1201,7 @@ impl Panel {
             .map(|bar| {
                 if self.enlarged {
                     bar.child(hints(&[space, "esc"], "help.shrink"))
-                } else if self.content.items.is_empty() {
+                } else if self.visible.is_empty() || typing {
                     bar.child(hint("esc", "help.close"))
                 } else {
                     bar.child(hint(space, "help.enlarge"))
@@ -956,11 +1216,14 @@ impl Render for Panel {
         let theme = Theme::for_appearance(window.appearance());
         let scale = window.scale_factor();
         let enlarged = self.selected_item().filter(|_| self.enlarged);
-        let title: SharedString = match enlarged {
-            Some(item) if self.reveal.preview_shows(item) => item_label(item, &self.catalog).into(),
-            Some(_) => MASK.into(),
-            None => self.catalog.t("panel.title").to_owned().into(),
-        };
+        // L'aperçu agrandi remplace le champ de recherche par le libellé de l'Élément.
+        let title: Option<SharedString> = enlarged.map(|item| {
+            if self.reveal.preview_shows(item) {
+                item_label(item, &self.catalog).into()
+            } else {
+                MASK.into()
+            }
+        });
         let body = match self.selected_item() {
             Some(item) if self.enlarged => div()
                 .flex_1()
@@ -1001,11 +1264,15 @@ impl Render for Panel {
         };
         div()
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
+            // Le Panneau ne prend le focus que pendant l'aperçu agrandi : sinon un clic
+            // sur une ligne ou l'aperçu l'ôterait au champ de recherche.
+            .when(self.enlarged, |root| root.track_focus(&self.focus))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::paste_selected))
+            .on_action(cx.listener(Self::paste_nth))
+            .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::toggle_enlarged))
             .image_cache(self.images.clone())
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
@@ -1021,7 +1288,7 @@ impl Render for Panel {
             .bg(theme.shell)
             .text_color(theme.ink)
             .child(
-                // Place réservée à la recherche et aux Filtres.
+                // Recherche ; les Filtres viendront à côté.
                 div()
                     .flex_none()
                     .h(px(BAR_HEIGHT))
@@ -1030,12 +1297,16 @@ impl Render for Panel {
                     .items_center()
                     .border_b_1()
                     .border_color(theme.rule)
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().min_w_0().truncate().child(title)),
+                    .map(|bar| match title {
+                        Some(title) => bar
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(div().min_w_0().truncate().child(title)),
+                        None => bar.child(self.search.clone()),
+                    }),
             )
             .child(body)
-            .child(self.render_help(&theme))
+            .child(self.render_help(self.typing(cx), &theme))
     }
 }
 
@@ -1107,14 +1378,76 @@ pub fn keycap(label: impl Into<SharedString>, theme: &Theme) -> Div {
         .child(label.into())
 }
 
+/// Texte où la recherche peut chercher : vide pour un Élément sensible, qu'on ne doit
+/// jamais retrouver en tapant une partie du secret.
+fn searchable(item: &Item) -> &str {
+    item.searchable_text().unwrap_or_default()
+}
+
+/// Élément affiché à la place `n` (⌘n, à partir de 1).
+fn nth_visible(visible: &[usize], n: usize) -> Option<&usize> {
+    visible.get(n.checked_sub(1)?)
+}
+
 /// Résumé d'un Élément sur une ligne : espaces et retours à la ligne réduits à un espace,
-/// au plus [`ROW_CHARS`] caractères, même pour un texte sans espaces.
-fn summary(text: &str) -> String {
-    text.split_whitespace()
-        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
-        .skip(1)
-        .take(ROW_CHARS)
-        .collect()
+/// au plus [`ROW_CHARS`] caractères, même pour un texte sans espaces. `highlights`
+/// (plages d'octets de `text`) devient les plages correspondantes du résumé ; si la
+/// première arrive loin, le résumé commence peu avant elle, précédé de « … ».
+fn summary(text: &str, highlights: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+    let highlighted = |offset: usize| {
+        highlights
+            .iter()
+            .any(|range| range.start <= offset && offset < range.end)
+    };
+    let window_start = |first: usize| {
+        if first > ROW_LEAD_MAX {
+            first - ROW_LEAD
+        } else {
+            0
+        }
+    };
+    // Caractères du résumé, chacun marqué s'il correspond, jusqu'à la fin de la fenêtre.
+    let mut chars: Vec<(char, bool)> = Vec::new();
+    let mut first_hit = None;
+    let mut pending_space = false;
+    for (offset, c) in text.char_indices() {
+        if c.is_whitespace() {
+            pending_space = !chars.is_empty();
+            continue;
+        }
+        if pending_space {
+            chars.push((' ', false));
+            pending_space = false;
+        }
+        let hit = highlighted(offset);
+        if hit && first_hit.is_none() {
+            first_hit = Some(chars.len());
+        }
+        chars.push((c, hit));
+        let start = first_hit.map_or(0, window_start);
+        if (first_hit.is_some() || highlights.is_empty()) && chars.len() >= start + ROW_CHARS {
+            break;
+        }
+    }
+    let start = first_hit.map_or(0, window_start);
+    let mut summary = String::new();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    if start > 0 {
+        summary.push('…');
+    }
+    // Après « … », pas d'espace : la coupure tombe parfois juste avant un mot.
+    let skip_space = usize::from(start > 0 && chars.get(start).is_some_and(|&(c, _)| c == ' '));
+    for &(c, hit) in chars.iter().skip(start + skip_space).take(ROW_CHARS) {
+        let at = summary.len();
+        summary.push(c);
+        if hit {
+            match ranges.last_mut() {
+                Some(last) if last.end == at => last.end = summary.len(),
+                _ => ranges.push(at..summary.len()),
+            }
+        }
+    }
+    (summary, ranges)
 }
 
 /// Position et hauteur du repère de défilement, pour une vue de `viewport` points sur un
@@ -1140,11 +1473,11 @@ fn monogram(name: &str) -> Option<String> {
 
 /// Texte d'une ligne de la liste ; un Élément fait seulement d'espaces reste visible.
 fn row_label(text: &str, catalog: &Catalog) -> String {
-    let summary = summary(text);
-    if summary.is_empty() {
+    let summary = summary(text, &[]);
+    if summary.0.is_empty() {
         catalog.t("panel.blank").to_owned()
     } else {
-        summary
+        summary.0
     }
 }
 
@@ -1210,6 +1543,10 @@ pub type PanelWindow = WindowHandle<Panel>;
 mod tests {
     use super::*;
 
+    fn plain(text: &str) -> String {
+        summary(text, &[]).0
+    }
+
     #[test]
     fn pictures_shrink_to_fit_but_never_grow() {
         assert_eq!(fit((100., 50.), (400., 400.)), (100., 50.));
@@ -1269,12 +1606,82 @@ mod tests {
 
     #[test]
     fn summaries_fit_on_one_line() {
-        assert_eq!(summary("  Bonjour\n\tà   tous  "), "Bonjour à tous");
-        assert_eq!(summary(" \n "), "");
+        assert_eq!(plain("  Bonjour\n\tà   tous  "), "Bonjour à tous");
+        assert_eq!(plain(" \n "), "");
         let long = "mot ".repeat(500);
-        assert_eq!(summary(&long).chars().count(), ROW_CHARS);
+        assert_eq!(plain(&long).chars().count(), ROW_CHARS);
         let token = "x".repeat(1_000_000);
-        assert_eq!(summary(&token).chars().count(), ROW_CHARS);
+        assert_eq!(plain(&token).chars().count(), ROW_CHARS);
+    }
+
+    #[test]
+    fn summary_highlights_follow_the_collapsed_text() {
+        let text = "Un\n  été chaud";
+        let ranges = Query::new("ete").highlights(text);
+        let (summary, highlights) = summary(text, &ranges);
+        assert_eq!(summary, "Un été chaud");
+        assert_eq!(highlights, vec![3..8]);
+        assert_eq!(&summary[3..8], "été");
+    }
+
+    #[test]
+    fn a_far_match_stays_visible_in_the_summary() {
+        let text = format!("{} facture 42", "mot ".repeat(100));
+        let ranges = Query::new("facture").highlights(&text);
+        let (summary, highlights) = summary(&text, &ranges);
+        assert!(summary.starts_with('…'));
+        assert_eq!(highlights.len(), 1);
+        assert_eq!(&summary[highlights[0].clone()], "facture");
+        assert!(summary.chars().count() <= ROW_CHARS + 1);
+    }
+
+    #[test]
+    fn a_cut_summary_does_not_start_with_a_space() {
+        // La fenêtre commence 12 caractères avant « fac » : sur l'espace.
+        let text = format!("{} {}fac", "a".repeat(30), "b".repeat(11));
+        let ranges = Query::new("fac").highlights(&text);
+        let (summary, highlights) = summary(&text, &ranges);
+        assert!(summary.starts_with("…b"), "{summary}");
+        assert_eq!(&summary[highlights[0].clone()], "fac");
+    }
+
+    #[test]
+    fn sensitive_items_are_never_found_by_the_search() {
+        let item = |text: &str, sensitive| Item {
+            id: pasty_core::ItemId(1),
+            kind: ItemKind::Text,
+            text: text.into(),
+            image: None,
+            byte_size: text.len() as u64,
+            app: None,
+            first_copied_at: pasty_core::Timestamp(0),
+            last_copied_at: pasty_core::Timestamp(0),
+            uses: 1,
+            sensitive,
+        };
+        let items = [
+            item("motdepasse123", true),
+            item("motdepasse du wifi", false),
+        ];
+        let index = Index::new(items.iter().map(searchable));
+        assert_eq!(Query::new("motdepasse").rank(&index), vec![1]);
+        assert_eq!(searchable(&items[0]), "");
+    }
+
+    #[test]
+    fn blank_items_get_a_visible_label() {
+        let catalog = Catalog::load(pasty_core::Language::Fr);
+        assert_eq!(row_label(" \n\t", &catalog), "Espaces seulement");
+        assert_eq!(row_label("a  b", &catalog), "a b");
+    }
+
+    #[test]
+    fn command_digits_pick_the_nth_visible_item() {
+        let visible = [4, 0, 7];
+        assert_eq!(nth_visible(&visible, 1), Some(&4));
+        assert_eq!(nth_visible(&visible, 3), Some(&7));
+        assert_eq!(nth_visible(&visible, 4), None);
+        assert_eq!(nth_visible(&visible, 0), None);
     }
 
     #[test]
@@ -1309,13 +1716,6 @@ mod tests {
         let catalog = Catalog::load(pasty_core::Language::Fr);
         assert_eq!(catalog.t(paste_label(true)), "Coller");
         assert_eq!(catalog.t(paste_label(false)), "Copier");
-    }
-
-    #[test]
-    fn blank_items_get_a_visible_label() {
-        let catalog = Catalog::load(pasty_core::Language::Fr);
-        assert_eq!(row_label(" \n\t", &catalog), "Espaces seulement");
-        assert_eq!(row_label("a  b", &catalog), "a b");
     }
 
     #[test]

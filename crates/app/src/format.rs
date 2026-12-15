@@ -68,6 +68,16 @@ pub fn size(bytes: u64, catalog: &Catalog) -> String {
     fill(catalog.t(key), &[("n", number)])
 }
 
+/// Nombre de résultats d'une recherche : « 1 résultat », « 12 résultats ».
+pub fn results(count: usize, catalog: &Catalog) -> String {
+    let key = if count == 1 {
+        "search.result"
+    } else {
+        "search.results"
+    };
+    fill(catalog.t(key), &[("n", count.to_string())])
+}
+
 /// Libellé d'une image : « Image 1280 × 720 », ou « Image » si ses dimensions sont
 /// inconnues.
 pub fn image_label(width: u32, height: u32, catalog: &Catalog) -> String {
@@ -233,6 +243,16 @@ mod tests {
             copied_at(at(7, 0, 15), today, &fr()),
             "7 décembre 2026 à 00:15"
         );
+    }
+
+    #[test]
+    fn result_counts_agree_with_their_number() {
+        let fr = Catalog::load(pasty_core::Language::Fr);
+        assert_eq!(results(1, &fr), "1 résultat");
+        assert_eq!(results(12, &fr), "12 résultats");
+        let en = Catalog::load(pasty_core::Language::En);
+        assert_eq!(results(1, &en), "1 result");
+        assert_eq!(results(3, &en), "3 results");
     }
 
     #[test]
