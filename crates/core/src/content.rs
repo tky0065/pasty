@@ -1,6 +1,8 @@
 //! Représentations d'un Élément et Type d'élément qu'on en déduit : texte, texte
 //! enrichi, lien ou couleur.
 
+use crate::ItemKind;
+
 /// Type uniforme du texte brut (`NSPasteboardTypeString`), gardé dans le texte de
 /// l'Élément.
 pub const PLAIN_TEXT: &str = "public.utf8-plain-text";
@@ -42,52 +44,23 @@ impl Representation {
     }
 }
 
-/// La catégorie principale d'un Élément, déduite de ses Représentations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ItemType {
-    #[default]
-    Text,
-    RichText,
-    Link,
-    Color,
-}
-
-impl ItemType {
-    /// Clé stable, pour la base.
-    pub fn key(self) -> &'static str {
-        match self {
-            ItemType::Text => "text",
-            ItemType::RichText => "rich_text",
-            ItemType::Link => "link",
-            ItemType::Color => "color",
-        }
-    }
-
-    /// Le Type de clé `key` ; texte pour une clé inconnue (base d'une version future).
-    pub fn from_key(key: &str) -> ItemType {
-        match key {
-            "rich_text" => ItemType::RichText,
-            "link" => ItemType::Link,
-            "color" => ItemType::Color,
-            _ => ItemType::Text,
-        }
-    }
-}
-
-/// Le Type d'élément d'une copie : couleur, puis lien (le texte entier en est un), puis
-/// texte enrichi (une Représentation RTF ou HTML l'accompagne), sinon texte.
-pub fn detect_item_type(text: &str, representations: &[Representation]) -> ItemType {
+/// Le Type d'élément d'une copie de texte (voir [`classify`]) : couleur, puis lien (le
+/// texte entier en est un), puis texte enrichi (une Représentation RTF ou HTML
+/// l'accompagne), sinon texte.
+///
+/// [`classify`]: crate::classify
+pub fn detect_item_type(text: &str, representations: &[Representation]) -> ItemKind {
     if parse_color(text).is_some() {
-        ItemType::Color
+        ItemKind::Color
     } else if link_domain(text).is_some() {
-        ItemType::Link
+        ItemKind::Link
     } else if representations
         .iter()
         .any(|rep| rep.uti == RTF || rep.uti == HTML)
     {
-        ItemType::RichText
+        ItemKind::RichText
     } else {
-        ItemType::Text
+        ItemKind::Text
     }
 }
 
@@ -393,27 +366,33 @@ mod tests {
         let rtf = [Representation::new(RTF, b"{\\rtf1 x}".to_vec())];
         let html = [Representation::new(HTML, b"<b>x</b>".to_vec())];
         let url = [Representation::new(URL, b"https://a.fr".to_vec())];
-        assert_eq!(detect_item_type("#FF5733", &[]), ItemType::Color);
-        assert_eq!(detect_item_type("#FF5733", &rtf), ItemType::Color);
-        assert_eq!(detect_item_type("https://a.fr", &html), ItemType::Link);
-        assert_eq!(detect_item_type("https://a.fr", &url), ItemType::Link);
-        assert_eq!(detect_item_type("Bonjour", &rtf), ItemType::RichText);
-        assert_eq!(detect_item_type("Bonjour", &html), ItemType::RichText);
-        assert_eq!(detect_item_type("Bonjour", &url), ItemType::Text);
-        assert_eq!(detect_item_type("Bonjour", &[]), ItemType::Text);
+        assert_eq!(detect_item_type("#FF5733", &[]), ItemKind::Color);
+        assert_eq!(detect_item_type("#FF5733", &rtf), ItemKind::Color);
+        assert_eq!(detect_item_type("https://a.fr", &html), ItemKind::Link);
+        assert_eq!(detect_item_type("https://a.fr", &url), ItemKind::Link);
+        assert_eq!(detect_item_type("Bonjour", &rtf), ItemKind::RichText);
+        assert_eq!(detect_item_type("Bonjour", &html), ItemKind::RichText);
+        assert_eq!(detect_item_type("Bonjour", &url), ItemKind::Text);
+        assert_eq!(detect_item_type("Bonjour", &[]), ItemKind::Text);
     }
 
     #[test]
     fn item_type_keys_round_trip() {
         for kind in [
-            ItemType::Text,
-            ItemType::RichText,
-            ItemType::Link,
-            ItemType::Color,
+            ItemKind::Text,
+            ItemKind::RichText,
+            ItemKind::Link,
+            ItemKind::Color,
+            ItemKind::Image,
+            ItemKind::File,
         ] {
-            assert_eq!(ItemType::from_key(kind.key()), kind);
+            assert_eq!(
+                kind.is_text(),
+                !matches!(kind, ItemKind::Image | ItemKind::File)
+            );
+            assert_eq!(ItemKind::from_key(kind.key()), kind);
         }
-        assert_eq!(ItemType::from_key("hologramme"), ItemType::Text);
+        assert_eq!(ItemKind::from_key("hologramme"), ItemKind::Text);
     }
 
     #[test]
@@ -423,9 +402,12 @@ mod tests {
         let html = Representation::new(HTML, b"<b>x</b>".to_vec());
         // Sans autre Représentation : l'empreinte historique du texte.
         assert_eq!(content_fingerprint("x", &[]), fingerprint("x"));
-        assert_ne!(content_fingerprint("x", &[bold.clone()]), fingerprint("x"));
         assert_ne!(
-            content_fingerprint("x", &[bold.clone()]),
+            content_fingerprint("x", std::slice::from_ref(&bold)),
+            fingerprint("x")
+        );
+        assert_ne!(
+            content_fingerprint("x", std::slice::from_ref(&bold)),
             content_fingerprint("x", &[italic])
         );
         // L'ordre du presse-papiers ne compte pas.
@@ -443,7 +425,10 @@ mod tests {
             &[a.clone(), b.clone()],
             &[b.clone(), a.clone()]
         ));
-        assert!(!same_representations(&[a.clone()], &[a.clone(), b]));
+        assert!(!same_representations(
+            std::slice::from_ref(&a),
+            &[a.clone(), b]
+        ));
         assert!(!same_representations(
             &[a],
             &[Representation::new(RTF, b"R".to_vec())]

@@ -361,11 +361,10 @@ pub fn parse_html(html: &str, max_chars: usize) -> StyledText {
             continue;
         }
         // Texte jusqu'à la prochaine balise.
-        // `<` tient sur un octet : `rest[1..]` tombe sur une frontière de caractère.
-        let end = if rest.starts_with('<') {
-            rest[1..].find('<').map_or(rest.len(), |i| i + 1)
-        } else {
-            rest.find('<').unwrap_or(rest.len())
+        // Un `<` sans `>` est du texte : la suite commence après lui.
+        let end = match rest.strip_prefix('<') {
+            Some(after) => after.find('<').map_or(rest.len(), |i| i + 1),
+            None => rest.find('<').unwrap_or(rest.len()),
         };
         let (chunk, after) = rest.split_at(end);
         rest = after;

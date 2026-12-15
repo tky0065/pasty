@@ -16,6 +16,7 @@ mod welcome;
 
 use std::{
     cell::RefCell,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -23,12 +24,15 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
-use pasty_core::{AppSource, ItemId, PasteFormat, Representation, Timestamp, resolve_language};
-use pasty_platform::{
-    ClipboardWatcher, Copied, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent, PreviousApp,
-    Shortcut,
+use pasty_core::{
+    AppSource, ItemId, PasteFormat, Representation, Thumbnail, Timestamp, resolve_language,
+    thumbnail,
 };
-use pasty_store::{CopiedContent, Store};
+use pasty_platform::{
+    Clip, ClipboardWatcher, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent,
+    PreviousApp, Shortcut,
+};
+use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
@@ -53,6 +57,8 @@ struct History {
     store: Option<Store>,
     icons: AppIcons,
     watcher: ClipboardWatcher,
+    /// Images capturées dont la vignette reste à calculer (Élément, fichier de l'image).
+    thumbnails_to_make: Vec<(ItemId, PathBuf)>,
 }
 
 impl History {
@@ -74,10 +80,16 @@ impl History {
             .into_iter()
             .map(|(bundle_id, icon)| (bundle_id, tiff_image(icon)))
             .collect();
+        let thumbnails_to_make = store
+            .as_ref()
+            .and_then(|store| store.images_without_thumbnail().ok())
+            .unwrap_or_default();
         History {
             store,
             icons,
             watcher: ClipboardWatcher::new(),
+            // Vignettes que pasty n'a pas eu le temps de calculer avant de quitter.
+            thumbnails_to_make,
         }
     }
 
@@ -90,34 +102,88 @@ impl History {
         }
     }
 
-    /// Capture le texte copié depuis la dernière lecture, s'il y en a un.
+    /// Capture ce qui a été copié depuis la dernière lecture. La vignette d'une nouvelle
+    /// image viendra plus tard ([`History::thumbnails_to_make`]).
     fn poll(&mut self) {
-        if let Some(copied) = self.watcher.poll() {
-            self.capture(copied);
+        if let Some(Copied {
+            clip,
+            representations,
+            app,
+            sensitive,
+        }) = self.watcher.poll()
+        {
+            self.capture(&clip, &representations, app, sensitive);
         }
     }
 
-    /// Enregistre une copie, et l'icône de son App source si elle manque encore.
-    fn capture(&mut self, copied: Copied) {
+    /// Enregistre la vignette calculée pour l'image `id`.
+    fn save_thumbnail(&mut self, id: ItemId, thumbnail: &Thumbnail) {
+        if let Some(store) = self.store.as_mut()
+            && let Err(error) = store.set_thumbnail(id, thumbnail)
+        {
+            eprintln!("pasty : vignette non enregistrée : {error:#}");
+        }
+    }
+
+    /// Enregistre une copie (avec les autres Représentations d'un texte), et l'icône de
+    /// son App source si elle manque encore.
+    fn capture(
+        &mut self,
+        clip: &Clip,
+        representations: &[Representation],
+        front: Option<FrontApp>,
+        sensitive: bool,
+    ) {
         let Some(store) = self.store.as_mut() else {
             return;
         };
-        let app = copied.app.as_ref().map(|app| AppSource {
+        let app = front.as_ref().map(|app| AppSource {
             bundle_id: app.bundle_id.clone(),
             name: app.name.clone(),
         });
-        let content = CopiedContent {
-            text: &copied.text,
-            representations: &copied.representations,
-            app: app.as_ref(),
-            sensitive: copied.sensitive,
+        let now = Timestamp::now();
+        let captured = match clip {
+            Clip::Text(text) => store.capture_rich_text(
+                CopiedText {
+                    text,
+                    representations,
+                    app: app.as_ref(),
+                    sensitive,
+                },
+                now,
+            ),
+            Clip::Files(paths) => store.capture_files(paths, app.as_ref(), sensitive, now),
+            Clip::Image(image) => store.capture_image(
+                &NewImage {
+                    bytes: &image.bytes,
+                    uti: &image.uti,
+                    thumbnail: None,
+                    text: &image.text,
+                    sensitive,
+                },
+                app.as_ref(),
+                now,
+            ),
         };
-        if let Err(error) = store.capture(content, Timestamp::now()) {
-            eprintln!("pasty : Capture impossible : {error:#}");
-            return;
+        let captured = match captured {
+            Ok(captured) => captured,
+            Err(error) => {
+                eprintln!("pasty : Capture impossible : {error:#}");
+                return;
+            }
+        };
+        // Décoder une grande capture d'écran prendrait plus d'une image à l'écran : la
+        // vignette d'une nouvelle image se calcule hors du thread principal.
+        if let (Clip::Image(_), Some(captured)) = (clip, captured)
+            && captured.is_new
+            && let Some(content) = store
+                .binary_paths(captured.id)
+                .ok()
+                .and_then(|p| p.into_iter().next())
+        {
+            self.thumbnails_to_make.push((captured.id, content));
         }
-        let Some((front, bundle_id)) = copied
-            .app
+        let Some((front, bundle_id)) = front
             .as_ref()
             .and_then(|app| Some((app, app.bundle_id.clone()?)))
         else {
@@ -136,15 +202,16 @@ impl History {
         }
     }
 
-    /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet
-    /// et, sauf pour Coller sans mise en forme, toutes ses autres Représentations
-    /// (marqué confidentiel s'il est sensible), et compte l'Utilisation. Ce changement
-    /// du presse-papiers n'est pas recapturé.
+    /// Remet l'Élément `id` dans le presse-papiers pour le coller (texte complet avec
+    /// toutes ses Représentations ou sans mise en forme selon `format`, image ou
+    /// fichiers, marqués confidentiels s'il est sensible) et compte l'Utilisation. Ce
+    /// changement du presse-papiers n'est pas recapturé.
     fn copy_for_paste(&mut self, id: ItemId, format: PasteFormat) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        let pasted = match store.use_for_paste(id, format, Timestamp::now()) {
+        let pasted = store.use_for_paste(id, format, Timestamp::now());
+        let Pasted { content, sensitive } = match pasted {
             Ok(Some(pasted)) => pasted,
             Ok(None) => {
                 eprintln!("pasty : Élément introuvable, rien à coller");
@@ -155,9 +222,22 @@ impl History {
                 return false;
             }
         };
-        let written = self
-            .watcher
-            .write(&pasted.text, &pasted.representations, pasted.sensitive);
+        let written = match content {
+            PasteContent::Text(text) => self.watcher.write_text(&text, sensitive),
+            PasteContent::RichText {
+                text,
+                representations,
+            } => self.watcher.write_rich(&text, &representations, sensitive),
+            PasteContent::Files(paths) => self.watcher.write_files(&paths, sensitive),
+            PasteContent::Image { path, uti, text } => match std::fs::read(&path) {
+                Ok(bytes) => self.watcher.write_image(&bytes, &uti, &text, sensitive),
+                Err(error) => {
+                    eprintln!("pasty : image {} illisible : {error}", path.display());
+                    // Sans l'image, son adresse reste utile si elle en a une.
+                    !text.is_empty() && self.watcher.write_text(&text, sensitive)
+                }
+            },
+        };
         if !written {
             eprintln!("pasty : presse-papiers refusé, rien à coller");
         }
@@ -261,11 +341,27 @@ fn main() {
         });
 }
 
-/// Capture chaque nouveau texte copié, tant que l'app tourne.
+/// Capture chaque nouvelle copie, tant que l'app tourne, puis calcule hors du thread
+/// principal les vignettes des nouvelles images (y compris celles capturées à
+/// l'ouverture du Panneau).
 async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(CLIPBOARD_POLL).await;
         history.borrow_mut().poll();
+        let jobs = std::mem::take(&mut history.borrow_mut().thumbnails_to_make);
+        for (id, content) in jobs {
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::read(content)
+                        .ok()
+                        .and_then(|bytes| thumbnail(&bytes))
+                })
+                .await;
+            if let Some(made) = made {
+                history.borrow_mut().save_thumbnail(id, &made);
+            }
+        }
     }
 }
 

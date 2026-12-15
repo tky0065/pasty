@@ -1,8 +1,10 @@
 //! L'Élément : une chose copiée, avec son App source, ses dates et ses Utilisations.
 
+use std::path::{Path, PathBuf};
+
 use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 
-use crate::ItemType;
+use crate::kind::ItemKind;
 
 /// Instant, en millisecondes depuis l'époque Unix (UTC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,20 +53,35 @@ pub struct AppSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ItemId(pub i64);
 
-/// Une chose copiée par l'utilisateur : sa Représentation texte brut, son Type
-/// d'élément et ses faits. Ses autres Représentations (RTF, HTML…) se lisent à part.
+/// Fichiers d'une image gardée par pasty, dans le dossier des binaires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageFiles {
+    /// L'image telle que copiée.
+    pub content: PathBuf,
+    /// Taille de l'image copiée, en octets.
+    pub byte_size: u64,
+    /// Vignette PNG, si l'image a pu être décodée.
+    pub thumbnail: Option<PathBuf>,
+    /// Dimensions en pixels ; zéro si l'image n'a pas pu être décodée.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Une chose copiée par l'utilisateur : du texte, une image ou des fichiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
-    /// Le texte brut copié, ou seulement son début quand l'Historique est lu pour
-    /// l'affichage (voir [`Item::is_excerpt`]).
+    pub kind: ItemKind,
+    /// Le texte copié, ou seulement son début quand l'Historique est lu pour
+    /// l'affichage (voir [`Item::is_excerpt`]). Pour des fichiers, leurs chemins, un par
+    /// ligne ([`Item::file_paths`]) ; pour une image, son éventuelle adresse.
     pub text: String,
-    /// Taille du texte brut complet, en octets (UTF-8).
+    /// Les fichiers de l'image, pour un Élément de type image.
+    pub image: Option<ImageFiles>,
+    /// Taille du contenu complet, en octets (UTF-8).
     pub byte_size: u64,
-    /// Taille des autres Représentations (RTF, HTML…), en octets.
+    /// Taille des autres Représentations d'un texte (RTF, HTML…), en octets.
     pub extra_size: u64,
-    /// Type d'élément, déduit des Représentations à la Capture.
-    pub item_type: ItemType,
     pub app: Option<AppSource>,
     /// Première copie de ce contenu.
     pub first_copied_at: Timestamp,
@@ -78,7 +95,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// Taille de toutes les Représentations, en octets.
+    /// Taille du texte et de ses autres Représentations, en octets.
     pub fn total_size(&self) -> u64 {
         self.byte_size.saturating_add(self.extra_size)
     }
@@ -86,6 +103,14 @@ impl Item {
     /// Vrai si `text` n'est que le début du contenu.
     pub fn is_excerpt(&self) -> bool {
         (self.text.len() as u64) < self.byte_size
+    }
+
+    /// Les fichiers référencés, pour un Élément de type fichier.
+    pub fn file_paths(&self) -> Vec<&Path> {
+        if self.kind != ItemKind::File {
+            return Vec::new();
+        }
+        self.text.lines().map(Path::new).collect()
     }
 
     /// L'Élément après une nouvelle copie d'un contenu identique : il remonte (dernière
@@ -128,12 +153,27 @@ pub fn is_sensitive_marker<S: AsRef<str>>(types: &[S]) -> bool {
 /// vite un contenu identique. Deux textes différents peuvent partager une empreinte :
 /// la comparaison finale se fait toujours sur le texte.
 pub fn fingerprint(text: &str) -> i64 {
+    fingerprint_bytes(text.as_bytes())
+}
+
+/// Empreinte d'octets quelconques (une image), avec le même algorithme que
+/// [`fingerprint`].
+pub fn fingerprint_bytes(bytes: &[u8]) -> i64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let hash = text.bytes().fold(OFFSET, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    let hash = bytes.iter().fold(OFFSET, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(PRIME)
     });
     hash as i64
+}
+
+/// Texte d'un Élément de type fichier : les chemins, un par ligne.
+pub fn join_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Vrai si ce texte mérite une Capture : un presse-papiers vidé n'est pas un Élément.
@@ -148,10 +188,11 @@ mod tests {
     fn item(uses: u32) -> Item {
         Item {
             id: ItemId(1),
+            kind: ItemKind::Text,
             text: "bonjour".into(),
+            image: None,
             byte_size: 7,
             extra_size: 0,
-            item_type: ItemType::Text,
             app: Some(AppSource {
                 bundle_id: Some("com.apple.Safari".into()),
                 name: "Safari".into(),
@@ -170,6 +211,28 @@ mod tests {
         assert_eq!(fingerprint("bonjour"), fingerprint("bonjour"));
         assert_ne!(fingerprint("bonjour"), fingerprint("Bonjour"));
         assert_ne!(fingerprint("bonjour"), fingerprint("bonjour "));
+    }
+
+    #[test]
+    fn byte_fingerprints_match_text_fingerprints() {
+        assert_eq!(fingerprint_bytes(b"bonjour"), fingerprint("bonjour"));
+        assert_ne!(fingerprint_bytes(&[0, 1]), fingerprint_bytes(&[1, 0]));
+    }
+
+    #[test]
+    fn file_items_list_their_paths_one_per_line() {
+        let paths = [
+            PathBuf::from("/tmp/a b.pdf"),
+            PathBuf::from("/Users/x/vidéo.mov"),
+        ];
+        let mut it = item(1);
+        it.text = join_paths(&paths);
+        assert!(it.file_paths().is_empty());
+        it.kind = ItemKind::File;
+        assert_eq!(
+            it.file_paths(),
+            vec![paths[0].as_path(), paths[1].as_path()]
+        );
     }
 
     #[test]
