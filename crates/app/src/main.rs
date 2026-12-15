@@ -44,7 +44,7 @@ use pasty_store::{CopiedText, ImageToRead, NewImage, PasteContent, Pasted, Renam
 use crate::{
     i18n::Catalog,
     panel::{AppIcons, HistoryAccess, Panel, PanelContent, PanelWindow},
-    settings::{Settings, SettingsBackend},
+    settings::{Settings, SettingsBackend, ShortcutRefusal},
     welcome::Welcome,
 };
 
@@ -634,26 +634,30 @@ impl SettingsBackend for AppSettings {
     }
 
     fn resume_shortcut(&self) {
-        if let Some(shortcut) = self.shortcut.borrow_mut().as_mut()
-            && let Err(error) = shortcut.resume()
-        {
+        let mut global = self.shortcut.borrow_mut();
+        let Some(global) = global.as_mut() else {
+            return;
+        };
+        if let Err(error) = global.resume() {
             eprintln!("pasty : raccourci global non rétabli : {error:#}");
+            if let Some(menu_bar) = &self.menu_bar {
+                menu_bar.show_shortcut(None);
+            }
         }
     }
 
-    fn change_shortcut(&self, shortcut: Shortcut) -> anyhow::Result<()> {
+    fn change_shortcut(&self, shortcut: Shortcut) -> Result<(), ShortcutRefusal> {
         let mut global = self.shortcut.borrow_mut();
-        let global = global
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("gestionnaire de raccourcis indisponible"))?;
+        let global = global.as_mut().ok_or(ShortcutRefusal::Unavailable)?;
         let changed = global.change(shortcut);
-        if changed.is_ok() {
-            self.history.borrow_mut().save_shortcut(shortcut);
+        match &changed {
+            Ok(()) => self.history.borrow_mut().save_shortcut(shortcut),
+            Err(error) => eprintln!("pasty : raccourci {shortcut} refusé : {error:#}"),
         }
         if let Some(menu_bar) = &self.menu_bar {
             menu_bar.show_shortcut(global.current());
         }
-        changed
+        changed.map_err(|_| ShortcutRefusal::Taken)
     }
 
     fn retention(&self) -> Option<RetentionPolicy> {
@@ -813,6 +817,12 @@ async fn run_event_loop(
                 .unwrap_or(false);
                 if confirmed {
                     history.borrow_mut().clear();
+                    // Les Réglages ouverts montrent la nouvelle taille de l'Historique.
+                    if let Some(window) = settings {
+                        window
+                            .update(cx, |settings, _, cx| settings.reload(cx))
+                            .ok();
+                    }
                 }
             }
             PlatformEvent::OpenSettings => {

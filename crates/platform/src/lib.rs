@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod confirm;
 pub mod focus;
 pub mod hotkey;
+pub mod key_event;
 pub mod login_item;
 pub mod menu_bar;
 pub mod ocr;
@@ -18,6 +19,7 @@ pub use clipboard::{Clip, ClipboardWatcher, Copied, CopiedImage, FrontApp, file_
 pub use confirm::{Confirmation, confirm};
 pub use focus::PreviousApp;
 pub use hotkey::{GlobalShortcut, Key, Modifiers, Shortcut};
+pub use key_event::{PressedKey, pressed_key};
 pub use login_item::{launch_at_login, set_launch_at_login};
 pub use menu_bar::{MenuBar, MenuLabels};
 pub use ocr::recognize_text;

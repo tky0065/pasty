@@ -12,7 +12,7 @@
 - `store` : `rename_collection` (nom nettoyé, refus du vide et d'un nom déjà pris par une autre Collection) ; préférence du raccourci (`shortcut`, `set_shortcut`, texte `cmd+shift+v`).
 - `platform` :
   - `GlobalShortcut` garde un seul gestionnaire et sait changer de raccourci sans redémarrer (`change`, qui garde l'ancien si le nouveau est refusé), se suspendre pendant l'enregistrement (`suspend`/`resume`) et dire lequel est actif (`current`).
-  - `Shortcut::symbols` (`⇧⌘V`, ordre macOS ⌃⌥⇧⌘) et `Shortcut::is_usable` (⌘ ou ⌃ obligatoire, ⌘ seul refusé : ⌘C, ⌘V appartiennent aux apps).
+  - `Shortcut::symbols` (`⇧⌘V`, ordre macOS ⌃⌥⇧⌘) et `Shortcut::is_usable` (⌘ ou ⌃ avec une deuxième touche de modification : ⌘C, ⌘V, ⌃A appartiennent aux apps) ; position physique de la touche (`key_at`, `pressed_key`) distincte de la lettre affichée (`label`), pour AZERTY/QWERTZ.
   - `MenuBar` : « Réglages… » actif (`PlatformEvent::OpenSettings`), `show_shortcut(Option<Shortcut>)` : le raccourci affiché est celui réellement enregistré (aucun si l'enregistrement a échoué, remarque laissée par #12).
 - `app` :
   - `settings.rs` : vue `Settings` (fenêtre titrée) et ses fonctions pures testées (raccourci tiré d'une frappe, choix de plafond affichés).
@@ -22,7 +22,7 @@
 
 ## Décisions (autopilot, choix de l'implémenteur)
 
-- **Raccourci :** enregistré dans la base (préférence `panel_shortcut`). Pendant l'enregistrement, le raccourci global est suspendu (sinon il ouvrirait le Panneau au lieu d'être capturé) ; Échap ou la perte du focus annulent et le rétablissent. Une combinaison refusée (pas de ⌘/⌃, ⌘ seul, touche autre qu'une lettre ou un chiffre) ou déjà prise par une autre app laisse l'ancien raccourci et l'explique sous la ligne. « Rétablir ⇧⌘V » apparaît quand le raccourci n'est pas celui par défaut. Au lancement, un raccourci enregistré illisible retombe sur ⇧⌘V ; s'il est pris, pasty démarre sans raccourci et les Réglages le disent.
+- **Raccourci :** enregistré dans la base (préférence `panel_shortcut`). Pendant l'enregistrement, le raccourci global est suspendu (sinon il ouvrirait le Panneau au lieu d'être capturé) ; Échap ou la perte du focus annulent et le rétablissent. Une combinaison refusée (pas de ⌘/⌃, une seule touche de modification, touche autre qu'une lettre ou un chiffre) ou déjà prise par une autre app laisse l'ancien raccourci et l'explique sous la ligne. « Rétablir ⇧⌘V » apparaît quand le raccourci n'est pas celui par défaut. Au lancement, un raccourci enregistré illisible retombe sur ⇧⌘V ; s'il est pris, pasty démarre sans raccourci et les Réglages le disent.
 - **Rétention :** changer la durée ou le plafond enregistre et applique la Rétention immédiatement (puis toutes les heures comme avant). Rappel : Épingles et Collections toujours conservées, Éléments sensibles 24 h.
 - **Plafond :** 500 Mo, 1 Go, 2 Go (défaut), 5 Go, 10 Go. Une valeur enregistrée hors liste s'affiche en plus, à sa place. La taille actuelle de l'Historique est rappelée dessous.
 - **Lancement à l'ouverture de session :** l'état lu chez macOS (`SMAppService`) à l'ouverture et au retour au premier plan de la fenêtre ; un échec (hors `pasty.app`) remet la case et affiche l'explication.
@@ -47,3 +47,16 @@
 - [x] app : contrôles partagés, vue `Settings`, câblage dans `main.rs`, ⌘, du Panneau, chaînes fr/en (tests).
 - [x] impeccable `audit` + `polish` avec captures clair/sombre.
 - [x] Vérification, revue par un autre modèle, livraison.
+
+## Revue et livraison
+
+- Base `origin/main` b6f420b, branche `issue-13`. Commit b3125a3 (fonctionnalité), puis corrections de revue.
+- Implémentation : Claude Opus 5.5 (seul auteur, exécution directe du plan, sans sous-agent d'implémentation). Revue : agent neuf sur Fable, « approve with fixes ».
+- Constats traités :
+  - (Important) le raccourci enregistré suivait la lettre tapée alors que macOS surveille une position QWERTY : en AZERTY, ⇧⌘A déclenchait sur la touche Q. La position est maintenant lue dans l'événement en cours (`pressed_key`, code virtuel → `key_at`) et la lettre portée par la touche est gardée à part (`Shortcut::label`, enregistrée `shift+cmd+q@a`) pour l'affichage et le menu.
+  - (Important) ⇧ + chiffre (GPUI rend « ! » sans ⇧) : ⇧ et la position viennent de l'événement natif.
+  - Aide du raccourci périmée après annulation (note effacée à l'arrêt de l'enregistrement) ; `GlobalShortcut::current` ne présente plus un raccourci non rétabli ; échec du gestionnaire distingué de « déjà pris » ; taille de l'Historique relue après « Effacer l'historique » ; ⌃ + lettre seule refusé ; échec d'enregistrement de la Rétention expliqué ; segment actif sans action ; grille 4 pt (rembourrage 8, titre et aide de section groupés).
+  - En plus : deux clés de traduction manquaient (repli sur la clé) : un test vérifie maintenant que chaque clé `settings.*` de `settings.rs` existe en fr et en en.
+- Laissés : aucun contrôle atteignable au clavier (comme l'Accueil, écart connu de DESIGN.md) ; `force_appearance` compilé aussi en release (inerte sans `PASTY_APPEARANCE`, lu seulement en debug) ; pas de test automatisé de la vue avec un faux `SettingsBackend` ni de la machine à états de `GlobalShortcut` (elle demande le vrai gestionnaire macOS) ; chiffres de la rangée du haut en AZERTY (« & » sans ⇧) acceptés via la position physique, mais non essayés.
+- Captures passives (build de développement, `PASTY_OPEN_SETTINGS`, `PASTY_APPEARANCE`, `PASTY_SETTINGS_STATE`) : clair, sombre, renommage, enregistrement du raccourci.
+- Essais manuels restants (aucune frappe ni clic simulé autorisé, aucun réglage du Mac modifié) : enregistrer un nouveau raccourci puis l'essayer sans relancer, en QWERTY et en AZERTY ; Échap, perte du focus et ⌘W pendant l'enregistrement ; combinaison déjà prise par une autre app ; raccourci retenu au redémarrage ; Rétention « 1 jour » sur une base réelle (Épingles et Collections gardées) ; ouverture de session cochée/décochée depuis `pasty.app` installé ; renommer (nom vide, nom pris) et supprimer une Collection avec la confirmation ; « Effacer l'historique… » depuis les Réglages ; ⌘, depuis le Panneau ; « Réglages… » dans la barre des menus ; libellés en anglais (Mac en anglais).

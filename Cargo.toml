@@ -20,7 +20,7 @@ tray-icon = "0.28"
 global-hotkey = "0.11"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep", "NSPasteboardItem", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSAppearance"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSImage", "NSImageRep", "NSPasteboardItem", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSAppearance", "NSEvent"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSGeometry", "NSURL", "NSRunLoop", "block2", "NSDictionary", "NSError"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNObservation"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }

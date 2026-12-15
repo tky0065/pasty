@@ -13,8 +13,8 @@ use gpui::{
 };
 use pasty_core::{Collection, CollectionId, RetentionPeriod, RetentionPolicy};
 use pasty_platform::{
-    Confirmation, Key, Modifiers as ShortcutModifiers, Shortcut, confirm, launch_at_login,
-    set_launch_at_login,
+    Confirmation, Key, Modifiers as ShortcutModifiers, PressedKey, Shortcut, confirm,
+    launch_at_login, pressed_key, set_launch_at_login,
 };
 use pasty_store::Rename;
 
@@ -61,8 +61,8 @@ pub trait SettingsBackend {
     /// Rétablit le raccourci suspendu.
     fn resume_shortcut(&self);
     /// Remplace le raccourci, l'enregistre et le montre dans la barre des menus.
-    /// Échoue s'il est déjà pris : l'ancien reste.
-    fn change_shortcut(&self, shortcut: Shortcut) -> anyhow::Result<()>;
+    /// En cas d'échec, l'ancien reste.
+    fn change_shortcut(&self, shortcut: Shortcut) -> Result<(), ShortcutRefusal>;
     /// Réglages de la Rétention ; `None` si l'Historique est indisponible.
     fn retention(&self) -> Option<RetentionPolicy>;
     /// Enregistre la Rétention et l'applique aussitôt. `false` en cas d'échec.
@@ -79,33 +79,50 @@ pub trait SettingsBackend {
     fn clear_history(&self);
 }
 
+/// Pourquoi macOS n'a pas pris un nouveau raccourci.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutRefusal {
+    /// Une autre app l'utilise déjà.
+    Taken,
+    /// Le gestionnaire de raccourcis n'a pas pu démarrer.
+    Unavailable,
+}
+
 /// Pourquoi une frappe ne devient pas le raccourci global.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutProblem {
-    /// Il manque ⌘ ou ⌃, ou ⌘ est seul (⌘C, ⌘V appartiennent aux apps).
+    /// Il manque ⌘ ou ⌃, ou une deuxième touche de modification (⌘C, ⌘V, ⌃A
+    /// appartiennent aux apps).
     Modifiers,
     /// La touche n'est ni une lettre ni un chiffre.
     Key,
 }
 
 /// Le raccourci global que donne la frappe `keystroke`, pendant son enregistrement.
-pub fn shortcut_from_keystroke(keystroke: &Keystroke) -> Result<Shortcut, ShortcutProblem> {
+/// `pressed` est la touche réellement enfoncée : macOS surveille sa position, qui
+/// diffère de sa lettre hors QWERTY (en AZERTY, le A est à la place du Q), et ⇧ y reste
+/// visible quand le caractère tapé l'a absorbé (⇧1 donne « ! »).
+pub fn shortcut_from_keystroke(
+    keystroke: &Keystroke,
+    pressed: Option<PressedKey>,
+) -> Result<Shortcut, ShortcutProblem> {
     let m = keystroke.modifiers;
     let modifiers = ShortcutModifiers {
         ctrl: m.control,
         alt: m.alt,
-        shift: m.shift,
+        shift: m.shift || pressed.is_some_and(|pressed| pressed.shift),
         cmd: m.platform,
     };
     let mut chars = keystroke.key.chars();
-    let key = match (chars.next(), chars.next()) {
+    let typed = match (chars.next(), chars.next()) {
         (Some(c), None) => Key::new(c),
         _ => None,
     };
-    let Some(key) = key else {
+    let place = pressed.and_then(|pressed| pressed.key);
+    let (Some(key), Some(label)) = (place.or(typed), typed.or(place)) else {
         return Err(ShortcutProblem::Key);
     };
-    let shortcut = Shortcut { modifiers, key };
+    let shortcut = Shortcut::new(modifiers, key, label);
     if shortcut.is_usable() {
         Ok(shortcut)
     } else {
@@ -151,8 +168,8 @@ fn period_label(period: RetentionPeriod) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ShortcutNote {
     Problem(ShortcutProblem),
-    /// La combinaison est déjà prise par une autre app.
-    Taken(Shortcut),
+    /// macOS n'a pas pris la combinaison.
+    Refused(Shortcut, ShortcutRefusal),
 }
 
 /// Renommage d'une Collection en cours.
@@ -177,6 +194,8 @@ pub struct Settings {
     /// macOS a refusé de changer l'ouverture de session.
     login_refused: bool,
     retention: Option<RetentionPolicy>,
+    /// La dernière Rétention choisie n'a pas pu être enregistrée.
+    retention_failed: bool,
     history_size: Option<u64>,
     collections: Vec<Collection>,
     renaming: Option<Renaming>,
@@ -247,6 +266,7 @@ impl Settings {
             launch_at_login: false,
             login_refused: false,
             retention: None,
+            retention_failed: false,
             history_size: None,
             collections: Vec::new(),
             renaming: None,
@@ -268,8 +288,8 @@ impl Settings {
         settings
     }
 
-    /// Relit l'état de chaque réglage.
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Relit l'état de chaque réglage (aussi après « Effacer l'historique »).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         if !self.recording {
             self.shortcut = self.backend.shortcut();
         }
@@ -353,6 +373,7 @@ impl Settings {
     /// Fin de l'enregistrement sans nouveau raccourci : l'ancien revient.
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
         self.recording = false;
+        self.shortcut_note = None;
         self.backend.resume_shortcut();
         self.shortcut = self.backend.shortcut();
         cx.notify();
@@ -364,12 +385,12 @@ impl Settings {
             return;
         }
         cx.stop_propagation();
+        // Échap seul annule (aussi par l'action `Cancel`, selon qui le reçoit d'abord).
         if event.keystroke.key == "escape" && event.keystroke.modifiers == Modifiers::default() {
-            self.shortcut_note = None;
             self.stop_recording(cx);
             return;
         }
-        match shortcut_from_keystroke(&event.keystroke) {
+        match shortcut_from_keystroke(&event.keystroke, pressed_key()) {
             Ok(shortcut) => self.apply_shortcut(shortcut, cx),
             Err(problem) => {
                 self.shortcut_note = Some(ShortcutNote::Problem(problem));
@@ -394,10 +415,7 @@ impl Settings {
         self.recording = false;
         self.shortcut_note = match self.backend.change_shortcut(shortcut) {
             Ok(()) => None,
-            Err(error) => {
-                eprintln!("pasty : raccourci {shortcut} refusé : {error:#}");
-                Some(ShortcutNote::Taken(shortcut))
-            }
+            Err(refusal) => Some(ShortcutNote::Refused(shortcut, refusal)),
         };
         self.shortcut = self.backend.shortcut();
         cx.notify();
@@ -425,7 +443,8 @@ impl Settings {
     }
 
     fn set_retention(&mut self, policy: RetentionPolicy, cx: &mut Context<Self>) {
-        if self.backend.set_retention(policy) {
+        self.retention_failed = !self.backend.set_retention(policy);
+        if !self.retention_failed {
             self.retention = Some(policy);
         }
         self.history_size = self.backend.history_size();
@@ -482,7 +501,14 @@ impl Settings {
         self.catalog.t(key).to_owned()
     }
 
-    fn render_section(&self, title: &'static str, first: bool, theme: &Theme) -> gpui::Div {
+    /// Section ouverte par son titre et, s'il y en a une, une phrase d'aide 4 pt dessous.
+    fn render_section(
+        &self,
+        title: &'static str,
+        hint: Option<&'static str>,
+        first: bool,
+        theme: &Theme,
+    ) -> gpui::Div {
         div()
             .px(px(24.))
             .pt(px(16.))
@@ -493,7 +519,22 @@ impl Settings {
             .when(!first, |section| {
                 section.border_t_1().border_color(theme.rule)
             })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.t(title)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.t(title)))
+                    .when_some(hint, |heading, hint| {
+                        heading.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(theme.ink_muted)
+                                .child(self.t(hint)),
+                        )
+                    }),
+            )
     }
 
     /// Ligne libellé / contrôle, l'aide en 12/18 atténuée sous le contrôle.
@@ -594,11 +635,14 @@ impl Settings {
             .on_click(cx.listener(|this, _, _, cx| this.restore_default_shortcut(cx)))
         });
         let help = match (&self.shortcut_note, self.recording, self.shortcut) {
-            (Some(ShortcutNote::Taken(taken)), _, _) => format::filled(
+            (Some(ShortcutNote::Refused(taken, ShortcutRefusal::Taken)), _, _) => format::filled(
                 "settings.shortcut_taken",
                 &[("shortcut", taken.symbols())],
                 catalog,
             ),
+            (Some(ShortcutNote::Refused(_, ShortcutRefusal::Unavailable)), _, _) => {
+                self.t("settings.shortcut_unavailable")
+            }
             (Some(ShortcutNote::Problem(ShortcutProblem::Modifiers)), _, _) => {
                 self.t("settings.shortcut_needs_modifier")
             }
@@ -642,13 +686,13 @@ impl Settings {
             Some(self.t(login_help).into()),
             theme,
         );
-        self.render_section("settings.general", true, theme)
+        self.render_section("settings.general", None, true, theme)
             .child(shortcut_row)
             .child(login_row)
     }
 
     fn render_history(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let section = self.render_section("settings.history", false, theme);
+        let section = self.render_section("settings.history", None, false, theme);
         let Some(policy) = self.retention else {
             return section.child(
                 div()
@@ -659,39 +703,52 @@ impl Settings {
             );
         };
         let periods = RetentionPeriod::ALL.into_iter().map(|period| {
+            let active = period == policy.period;
             segment(
                 SharedString::from(format!("retention-{}", period.key())),
                 self.t(period_label(period)),
-                period == policy.period,
+                active,
                 theme,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_retention(RetentionPolicy { period, ..policy }, cx)
-            }))
+            .when(!active, |segment| {
+                segment.on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_retention(RetentionPolicy { period, ..policy }, cx)
+                }))
+            })
         });
         let retention_row = self.render_row(
             Some("settings.retention"),
             24.,
             segmented(theme).children(periods),
-            Some(self.t("settings.retention_hint").into()),
+            Some(
+                self.t(if self.retention_failed {
+                    "settings.retention_failed"
+                } else {
+                    "settings.retention_hint"
+                })
+                .into(),
+            ),
             theme,
         );
         let caps = size_cap_choices(policy.size_cap).into_iter().map(|cap| {
+            let active = cap == policy.size_cap;
             segment(
                 SharedString::from(format!("cap-{cap}")),
                 format::size(cap, &self.catalog),
-                cap == policy.size_cap,
+                active,
                 theme,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_retention(
-                    RetentionPolicy {
-                        size_cap: cap,
-                        ..policy
-                    },
-                    cx,
-                )
-            }))
+            .when(!active, |segment| {
+                segment.on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_retention(
+                        RetentionPolicy {
+                            size_cap: cap,
+                            ..policy
+                        },
+                        cx,
+                    )
+                }))
+            })
         });
         let cap_help = match self.history_size {
             Some(bytes) => format::filled(
@@ -721,16 +778,12 @@ impl Settings {
     }
 
     fn render_collections(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let section = self
-            .render_section("settings.collections", false, theme)
-            .child(
-                div()
-                    .mt(px(-12.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(theme.ink_muted)
-                    .child(self.t("settings.collections_hint")),
-            );
+        let section = self.render_section(
+            "settings.collections",
+            Some("settings.collections_hint"),
+            false,
+            theme,
+        );
         if self.collections.is_empty() {
             return section.child(
                 div()
@@ -750,7 +803,7 @@ impl Settings {
                 .border_color(theme.rule);
             match &self.renaming {
                 Some(renaming) if renaming.id == collection.id => row
-                    .py(px(6.))
+                    .py(px(8.))
                     .flex_col()
                     .items_stretch()
                     .child(self.name_field.clone())
@@ -848,7 +901,41 @@ mod tests {
     use super::*;
 
     fn shortcut(keys: &'static str) -> Result<Shortcut, ShortcutProblem> {
-        shortcut_from_keystroke(&Keystroke::parse(keys).unwrap())
+        shortcut_from_keystroke(&Keystroke::parse(keys).unwrap(), None)
+    }
+
+    fn pressed(keys: &'static str, at: char, shift: bool) -> Result<Shortcut, ShortcutProblem> {
+        let pressed = PressedKey {
+            key: Key::new(at),
+            shift,
+        };
+        shortcut_from_keystroke(&Keystroke::parse(keys).unwrap(), Some(pressed))
+    }
+
+    #[test]
+    fn the_shortcut_follows_the_key_pressed_and_shows_its_letter() {
+        // AZERTY : la touche A est à la place du Q d'un clavier QWERTY.
+        let azerty = pressed("cmd-shift-a", 'q', true).unwrap();
+        assert_eq!(
+            (azerty.key.as_char(), azerty.symbols()),
+            ('q', "⇧⌘A".into())
+        );
+        // QWERTY : ⇧1 arrive comme « ! », sans ⇧ ; la touche dit que c'est 1, avec ⇧.
+        assert_eq!(
+            pressed("cmd-!", '1', true),
+            Ok(Shortcut::parse("cmd+shift+1").unwrap())
+        );
+        // Une touche sans lettre ni chiffre reste refusée.
+        assert_eq!(
+            shortcut_from_keystroke(
+                &Keystroke::parse("cmd-shift-space").unwrap(),
+                Some(PressedKey {
+                    key: None,
+                    shift: true
+                })
+            ),
+            Err(ShortcutProblem::Key)
+        );
     }
 
     #[test]
@@ -858,6 +945,10 @@ mod tests {
             shortcut("ctrl-alt-5"),
             Ok(Shortcut::parse("ctrl+alt+5").unwrap())
         );
+        assert_eq!(
+            shortcut("ctrl-shift-v"),
+            Ok(Shortcut::parse("ctrl+shift+v").unwrap())
+        );
     }
 
     #[test]
@@ -866,6 +957,7 @@ mod tests {
         assert_eq!(shortcut("shift-v"), Err(ShortcutProblem::Modifiers));
         assert_eq!(shortcut("alt-v"), Err(ShortcutProblem::Modifiers));
         assert_eq!(shortcut("cmd-v"), Err(ShortcutProblem::Modifiers));
+        assert_eq!(shortcut("ctrl-a"), Err(ShortcutProblem::Modifiers));
         assert_eq!(shortcut("cmd-shift-space"), Err(ShortcutProblem::Key));
         assert_eq!(shortcut("cmd-shift-f1"), Err(ShortcutProblem::Key));
         assert_eq!(shortcut("cmd-shift-,"), Err(ShortcutProblem::Key));
@@ -897,5 +989,29 @@ mod tests {
         };
         assert_eq!(held_symbols(held), "⌃⇧⌘");
         assert_eq!(held_symbols(Modifiers::default()), "");
+    }
+
+    #[test]
+    fn every_label_of_the_settings_is_translated() {
+        use pasty_core::Language;
+        let source = include_str!("settings.rs");
+        // Clés de la forme `settings.nom_en_minuscules`, hors fichiers source.
+        let keys: Vec<&str> = source
+            .split('"')
+            .filter(|part| {
+                part.strip_prefix("settings.").is_some_and(|name| {
+                    !name.is_empty()
+                        && name != "rs"
+                        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                })
+            })
+            .collect();
+        assert!(keys.len() > 30, "{keys:?}");
+        for language in [Language::En, Language::Fr] {
+            let catalog = Catalog::load(language);
+            for key in &keys {
+                assert_ne!(catalog.t(key), *key, "{key} manque en {language:?}");
+            }
+        }
     }
 }
