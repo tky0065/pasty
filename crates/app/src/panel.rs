@@ -655,6 +655,20 @@ impl Panel {
         cx.notify();
     }
 
+    /// Vrai pendant qu'on tape le nom d'une Collection : ⌘⌫, ⌘P et ⌘1…⌘9 n'y agissent
+    /// pas sur l'Élément (⌘⌫ efface d'ordinaire un champ ; rien ne les y annonce). La
+    /// touche continue vers le champ.
+    fn naming(&self, cx: &mut Context<Self>) -> bool {
+        let naming = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.picker().is_some());
+        if naming {
+            cx.propagate();
+        }
+        naming
+    }
+
     /// Échap dans le sélecteur : retour aux actions. Renvoie `false` s'il n'était pas
     /// ouvert.
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -703,6 +717,9 @@ impl Panel {
     /// ⌘P : épingle l'Élément sélectionné, ou le désépingle. La sélection le suit à sa
     /// nouvelle place (en tête, ou parmi les récents).
     fn toggle_pin(&mut self, _: &TogglePin, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         // Le menu visait cet Élément : après ⌘P, la sélection peut passer à un autre.
         self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
@@ -776,6 +793,9 @@ impl Panel {
     }
 
     fn paste_nth(&mut self, action: &PasteNth, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         if let Some(&index) = nth_visible(&self.visible, action.0) {
             self.paste(index, PasteFormat::Original, window, cx);
         }
@@ -809,6 +829,9 @@ impl Panel {
 
     /// ⌘⌫ : supprime l'Élément sélectionné ; la sélection passe au suivant.
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming(cx) {
+            return;
+        }
         self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
             return;
@@ -2536,13 +2559,13 @@ fn to_hsla(color: Rgba) -> Hsla {
     .into()
 }
 
-/// Libellé de la pastille d'un Filtre.
 /// Place parmi les enfants de la bande des Filtres de la pastille `at` : un filet
 /// sépare les Filtres fixes des Collections.
 fn chip_child(at: usize) -> usize {
     if at < Filter::ALL.len() { at } else { at + 1 }
 }
 
+/// Libellé de la pastille d'un Filtre fixe (une Collection s'affiche sous son nom).
 fn filter_label(filter: Filter) -> &'static str {
     match filter {
         Filter::All => "filter.all",
@@ -2765,6 +2788,16 @@ mod tests {
                 assert_ne!(catalog.t(key), key, "{filter:?}");
             }
         }
+    }
+
+    #[test]
+    fn collection_chips_come_after_the_separator() {
+        let fixed = Filter::ALL.len();
+        assert_eq!(chip_child(0), 0);
+        assert_eq!(chip_child(fixed - 1), fixed - 1);
+        // Le filet occupe la place `fixed` : la première Collection vient juste après.
+        assert_eq!(chip_child(fixed), fixed + 1);
+        assert_eq!(chip_child(fixed + 2), fixed + 3);
     }
 
     #[test]

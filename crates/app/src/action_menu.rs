@@ -73,7 +73,12 @@ pub fn picker_choices(
     current: Option<CollectionId>,
     typed: &str,
 ) -> Vec<PickerChoice> {
-    let mut choices: Vec<PickerChoice> = matching(collections, typed)
+    // La Collection qui porte exactement le nom tapé vient d'abord : la limite de lignes
+    // ne doit jamais la cacher derrière des correspondances partielles.
+    let exact = find_by_name(collections, typed).map(|collection| collection.id);
+    let mut matches = matching(collections, typed);
+    matches.sort_by_key(|collection| Some(collection.id) != exact);
+    let mut choices: Vec<PickerChoice> = matches
         .into_iter()
         .take(MAX_PICKER_COLLECTIONS)
         .map(|collection| PickerChoice::Existing(collection.id))
@@ -444,6 +449,31 @@ mod tests {
         assert_eq!(
             picker_choices(&many, None, "Collection 10"),
             vec![PickerChoice::Existing(CollectionId(10))]
+        );
+    }
+
+    #[test]
+    fn the_exact_name_is_never_hidden_by_the_row_limit() {
+        // « Mail 1 » à « Mail 6 », puis « Mail » : taper « Mail » doit choisir « Mail ».
+        let mut all: Vec<Collection> = (1..=6)
+            .map(|id| Collection {
+                id: CollectionId(id),
+                name: format!("Mail {id}"),
+            })
+            .collect();
+        all.push(Collection {
+            id: CollectionId(7),
+            name: "Mail".into(),
+        });
+        let choices = picker_choices(&all, None, "mail");
+        assert_eq!(choices.len(), MAX_PICKER_COLLECTIONS);
+        assert_eq!(choices[0], PickerChoice::Existing(CollectionId(7)));
+        assert!(!choices.iter().any(|c| matches!(c, PickerChoice::Create(_))));
+        let mut picker = CollectionPicker::new(&all, None);
+        picker.type_name(&all, "mail");
+        assert_eq!(
+            picker.selected(),
+            Some(&PickerChoice::Existing(CollectionId(7)))
         );
     }
 
