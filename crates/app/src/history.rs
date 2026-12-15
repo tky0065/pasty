@@ -199,6 +199,7 @@ mod tests {
             text: format!("t{day}"),
             image: None,
             byte_size: 3,
+            extra_size: 0,
             app: None,
             first_copied_at: at,
             last_copied_at: at,

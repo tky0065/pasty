@@ -86,6 +86,8 @@ pub struct Item {
     pub image: Option<ImageFiles>,
     /// Taille du contenu complet, en octets (UTF-8).
     pub byte_size: u64,
+    /// Taille des autres Représentations d'un texte (RTF, HTML…), en octets.
+    pub extra_size: u64,
     pub app: Option<AppSource>,
     /// Première copie de ce contenu.
     pub first_copied_at: Timestamp,
@@ -99,6 +101,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// Taille du texte et de ses autres Représentations, en octets.
+    pub fn total_size(&self) -> u64 {
+        self.byte_size.saturating_add(self.extra_size)
+    }
+
     /// Vrai si `text` n'est que le début du contenu.
     pub fn is_excerpt(&self) -> bool {
         (self.text.len() as u64) < self.byte_size
@@ -203,6 +210,7 @@ mod tests {
             text: "bonjour".into(),
             image: None,
             byte_size: 7,
+            extra_size: 0,
             app: Some(AppSource {
                 bundle_id: Some("com.apple.Safari".into()),
                 name: "Safari".into(),

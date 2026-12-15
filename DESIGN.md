@@ -135,7 +135,7 @@ Neutres froids (le bleu domine toujours le rouge) et un unique surligneur chaud.
 - **Touche** (`key-*`) : fond des keycaps et de la pastille d'initiale. **Repère** (`thumb-*`) : curseur de défilement.
 
 ### Named Rules
-**The One Marker Rule.** Le surligneur ne marque que ce sur quoi ⏎ agit. Ni filtre actif, ni bouton, ni focus de champ, ni badge ne l'utilisent. Les icônes d'App sont la seule autre couleur à l'écran.
+**The One Marker Rule.** Le surligneur ne marque que ce sur quoi ⏎ agit. Ni filtre actif, ni bouton, ni focus de champ, ni badge ne l'utilisent. Les icônes d'App, les images et la couleur d'un Élément de type couleur (du contenu, pas de l'interface) sont les seules autres couleurs à l'écran.
 **The Cold Paper Rule.** Tout neutre garde b >= r. Pas de gris chaud ni de noir pur.
 
 ## Typography
@@ -186,6 +186,9 @@ Icône d'App, résumé sur une ligne tronquée (13 pt), 32 pt de haut.
 - **Image :** après l'icône d'App, vignette de 20 pt recadrée (rayon 4, fond `key` tant qu'elle charge ou si elle manque), puis « Image 2400 × 1600 ».
 - **Élément sensible masqué :** ni vignette ni icône de fichier, seulement le masque.
 - **Fichiers :** après l'icône d'App, icône Finder du premier fichier à 20 pt, puis son nom (« rapport.pdf et 2 autres »). Vignette et icône occupent la même place : les libellés s'alignent.
+- **Lien, texte enrichi :** à la même place, icône dessinée de 12 pt (SVG, trait 1,5 ; maillon pour le lien, lignes dont la première est grasse pour le texte enrichi), centrée dans 20 pt, en encre atténuée (`marker-ink` sur le surligneur). Puis le texte de la ligne.
+- **Couleur :** à la même place, pastille de 20 pt de la couleur copiée (rayon 4, filet `rule` d'un point pour qu'un blanc reste visible sur le papier), puis la valeur copiée.
+- **Texte brut :** aucune marque ; le cas courant reste silencieux.
 
 ### Élément sensible masqué
 Un Élément sensible (mot de passe, code à usage unique : ADR 0004) se lit « •••••••• », huit puces quelle que soit la longueur du secret.
@@ -208,11 +211,17 @@ Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection
 - **Un fichier :** centré, icône Finder de 64 pt, nom en 13 semi-gras, dossier en 12 atténué tronqué ; s'il n'existe plus, « Introuvable sur ce Mac » en 12 atténué. « Taille » est celle du fichier sur le disque (absente s'il n'existe plus).
 - **Plusieurs fichiers :** liste défilable de lignes de 32 pt (icône 16 pt, nom 13 pt, encre atténuée pour un fichier absent), arrêtée à 200 par « et N autres ».
 
+### Aperçu de texte enrichi, de lien et de couleur
+- **Texte enrichi :** le texte en 13/20 et dans l'encre du Panneau, avec le gras, l'italique, le souligné, le barré et les paragraphes d'origine (lus dans le RTF, sinon le HTML) ; ni polices, ni tailles, ni couleurs de la source : le papier reste la seule échelle.
+- **Lien :** icône du maillon de 16 pt et domaine (`apple.com`, sans `www.`) en 13 semi-gras, puis l'adresse complète en 12/18 atténuée. Pas de carte : un bloc à plat.
+- **Couleur :** pastille de 64 pt (rayon 6, filet `rule`), puis la valeur copiée en 13 semi-gras et ses deux écritures (`#FF5733 · rgb(255, 87, 51)`) en 12/18 atténué. La couleur copiée est du contenu : comme les icônes d'App et les images, elle échappe à la One Marker Rule.
+- **Fait « Type » :** Texte, Texte enrichi, Lien, Couleur, Image ou Fichiers, après « Copié depuis » ; masqué avec le contenu d'un Élément sensible, comme la Taille. La Taille d'un texte compte toutes ses Représentations.
+
 ### Aperçu agrandi
 Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte défilable en 13/20 (les 20 000 premiers caractères, comme l'aperçu). Un Élément sensible y reste masqué comme dans l'aperçu. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
 
 ### Barre d'aide
-28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `↑ ↓ Parcourir`, `⌘1…9 Coller par rang` et `⌘⌫ Supprimer` (absents sans résultat), `espace Agrandir` (absent sans résultat ou quand le champ contient du texte, Espace y tapant alors une espace), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `⇧⏎ Sans mise en forme` (seulement pour un texte enrichi affiché), `↑ ↓ Parcourir`, `⌘1…9 Coller par rang` et `⌘⌫ Supprimer` (absents sans résultat), `espace Agrandir` (absent sans résultat ou quand le champ contient du texte, Espace y tapant alors une espace), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
 
 ### Curseur de défilement
 4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
