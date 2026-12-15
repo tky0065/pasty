@@ -64,7 +64,7 @@ mod tests {
         let fr = Catalog::load(Language::Fr);
         assert_eq!(fr.t("menu.quit"), "Quitter pasty");
         assert_eq!(fr.t("menu.resume"), "Reprendre la capture");
-        assert_eq!(fr.t("clear.title"), "Effacer l'historique\u{a0}?");
+        assert_eq!(fr.t("clear.title"), "Effacer l'historique ?");
     }
 
     #[test]

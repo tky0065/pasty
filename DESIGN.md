@@ -227,7 +227,7 @@ Fenêtre native titrée de 480 pt, papier d'aperçu, marges de 24 pt, sections s
 Surfaces système, sans couleur du cahier : l'icône est une image « template » que macOS teint en clair et en sombre.
 - **Icône :** presse-papiers au trait (planchette au contour arrondi, pince pleine), 18 pt. **En pause :** deux barres de pause pleines dans la planchette, contour inchangé, info-bulle « pasty : capture en pause ». Jamais de grisé ni de couleur.
 - **Menu :** natif, groupes séparés par les filets système : « Ouvrir pasty » (⇧⌘V) ; « Mettre en pause la capture » (« Reprendre la capture » en pause) et « Effacer l'historique… » ; « Réglages… » (⌘,) ; « Quitter pasty » (⌘Q). Les points de suspension marquent les choix qui demandent une suite.
-- **Confirmation d'effacement :** `NSAlert` natif, style avertissement, au premier plan. Titre « Effacer l'historique ? », texte qui dit que tout part de ce Mac sauf les Épingles et les Collections. « Annuler » est le bouton par défaut (⏎) ; « Effacer » est destructif (rouge système) et sans touche.
+- **Confirmation d'effacement :** `NSAlert` natif, style avertissement, au premier plan. Titre « Effacer l'historique ? », texte qui dit que tout part de ce Mac sauf les Épingles et les Collections. « Annuler », à droite, répond à Échap ; « Effacer » est destructif (rouge système). Aucun bouton ne répond à ⏎ : une frappe distraite n'efface rien. À la fermeture, le focus revient à l'app d'avant.
 
 ### États vides
 Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras, indice 12 pt atténué de 320 pt maximum, 4 pt entre les deux.

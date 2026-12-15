@@ -100,6 +100,9 @@ impl History {
         if paused {
             // Une copie faite juste avant la pause, pas encore lue, reste capturée.
             self.poll();
+        } else {
+            // Une copie faite pendant la pause, pas encore vue, ne l'est jamais.
+            self.watcher.skip();
         }
         self.paused = paused;
     }
@@ -112,8 +115,8 @@ impl History {
         };
         match store.clear_history() {
             Ok(_) => {
-                // Les vignettes en attente concernaient peut-être des Éléments effacés.
-                self.thumbnails_to_make.clear();
+                // Ne garder que les vignettes en attente d'images encore là.
+                self.thumbnails_to_make = store.images_without_thumbnail().unwrap_or_default();
             }
             Err(error) => eprintln!("pasty : effacement de l'Historique impossible : {error:#}"),
         }
@@ -417,14 +420,16 @@ async fn run_event_loop(
                 }
             }
             PlatformEvent::ClearHistory => {
-                // Dialogue modal hors de `cx.update` et sans emprunter l'Historique :
-                // la Capture continue pendant qu'il est ouvert.
-                let confirmed = confirm(&Confirmation {
-                    title: catalog.t("clear.title"),
-                    message: catalog.t("clear.message"),
-                    confirm: catalog.t("clear.confirm"),
-                    cancel: catalog.t("clear.cancel"),
-                });
+                // La Capture continue pendant que le dialogue est ouvert ; les autres
+                // demandes attendent sa réponse.
+                let confirmed = confirm(Confirmation {
+                    title: catalog.t("clear.title").to_owned(),
+                    message: catalog.t("clear.message").to_owned(),
+                    confirm: catalog.t("clear.confirm").to_owned(),
+                    cancel: catalog.t("clear.cancel").to_owned(),
+                })
+                .await
+                .unwrap_or(false);
                 if confirmed {
                     history.borrow_mut().clear();
                 }

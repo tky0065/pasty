@@ -6,7 +6,7 @@
 "menu.quit" = "Quitter pasty"
 "menu.paused_tooltip" = "pasty : capture en pause"
 
-"clear.title" = "Effacer l'historique\u00A0?"
+"clear.title" = "Effacer l'historique ?"
 "clear.message" = "Tout ce que pasty a gardé sera supprimé de ce Mac. Les Épingles et les Collections sont conservées."
 "clear.confirm" = "Effacer"
 "clear.cancel" = "Annuler"
