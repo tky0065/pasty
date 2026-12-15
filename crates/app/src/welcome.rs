@@ -19,7 +19,7 @@ use crate::{
     controls::{checkbox, secondary_button},
     data_dir,
     i18n::Catalog,
-    panel::keycap,
+    panel::{close_window, keycap},
     theme::Theme,
 };
 
@@ -152,9 +152,9 @@ impl Welcome {
         }
     }
 
-    fn start(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish();
-        window.remove_window();
+        close_window(window, cx);
     }
 
     fn open_settings(&mut self, _: &mut Window, _: &mut Context<Self>) {

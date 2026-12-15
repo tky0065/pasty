@@ -22,7 +22,7 @@ use crate::{
     controls::{checkbox, secondary_button, segment, segmented, text_button},
     format,
     i18n::Catalog,
-    panel::{hide_unless_other_windows, keycap},
+    panel::{close_window, hide_unless_other_windows, keycap},
     search_field::SearchField,
     theme::Theme,
 };
@@ -328,7 +328,7 @@ impl Settings {
 
     fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
         self.before_close(window, cx);
-        window.remove_window();
+        close_window(window, cx);
     }
 
     /// Échap : annule l'enregistrement du raccourci ou le renommage en cours.

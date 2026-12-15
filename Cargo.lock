@@ -3827,6 +3827,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-vision",
  "pasty-core",
+ "raw-window-handle",
  "smappservice-rs",
  "tray-icon",
 ]

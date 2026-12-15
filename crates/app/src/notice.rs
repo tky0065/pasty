@@ -10,7 +10,11 @@ use gpui::{
 };
 use pasty_platform::{open_accessibility_settings, request_accessibility};
 
-use crate::{i18n::Catalog, panel::keycap, theme::Theme};
+use crate::{
+    i18n::Catalog,
+    panel::{close_window, keycap},
+    theme::Theme,
+};
 
 /// Taille de la mention en points.
 const NOTICE_SIZE: (f32, f32) = (460., 44.);
@@ -56,7 +60,7 @@ pub fn show(catalog: Rc<Catalog>, cx: &mut App) {
         cx.update(|cx| cx.set_global(CurrentNotice(Some(window))));
         cx.background_executor().timer(NOTICE_DURATION).await;
         // Déjà fermée (lien suivi, ou remplacée) : rien à faire.
-        let _ = window.update(cx, |_, window, _| window.remove_window());
+        let _ = window.update(cx, |_, window, cx| close_window(window, cx));
     })
     .detach();
 }
@@ -64,18 +68,18 @@ pub fn show(catalog: Rc<Catalog>, cx: &mut App) {
 /// Ferme la mention affichée, s'il y en a une.
 fn close_current(cx: &mut App) {
     if let Some(window) = cx.default_global::<CurrentNotice>().0.take() {
-        let _ = window.update(cx, |_, window, _| window.remove_window());
+        let _ = window.update(cx, |_, window, cx| close_window(window, cx));
     }
 }
 
 impl Notice {
     /// Inscrit pasty dans la liste Accessibilité et ouvre le bon panneau des Réglages.
-    fn enable(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn enable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         request_accessibility();
         if !open_accessibility_settings() {
             eprintln!("pasty : Réglages Système impossibles à ouvrir");
         }
-        window.remove_window();
+        close_window(window, cx);
     }
 }
 
