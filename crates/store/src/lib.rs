@@ -14,7 +14,7 @@ use pasty_core::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Version du schéma que ce code sait lire et écrire.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 /// Dossier des Représentations binaires, à côté de la base (ADR 0003).
 const BINARIES_DIR: &str = "binaries";
@@ -36,6 +36,15 @@ pub struct Captured {
     pub id: ItemId,
     /// Faux quand un Élément identique existait déjà : il est remonté en tête.
     pub is_new: bool,
+}
+
+/// Ce qu'il faut remettre dans le presse-papiers pour coller un Élément.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pasted {
+    /// Le texte complet.
+    pub text: String,
+    /// Élément sensible : le presse-papiers doit le signaler comme confidentiel.
+    pub sensitive: bool,
 }
 
 impl Store {
@@ -69,13 +78,25 @@ impl Store {
         Ok(version)
     }
 
-    /// Enregistre un texte copié. Un texte identique déjà présent n'est pas dupliqué :
-    /// l'Élément existant remonte en tête et ses Utilisations augmentent.
-    /// Renvoie `None` pour un texte qui ne mérite pas de Capture (vide).
+    /// Enregistre un texte copié ordinaire (voir [`Store::capture_text_marked`]).
     pub fn capture_text(
         &mut self,
         text: &str,
         app: Option<&AppSource>,
+        now: Timestamp,
+    ) -> Result<Option<Captured>> {
+        self.capture_text_marked(text, app, false, now)
+    }
+
+    /// Enregistre un texte copié, Élément sensible si `sensitive`. Un texte identique
+    /// déjà présent n'est pas dupliqué : l'Élément existant remonte en tête, ses
+    /// Utilisations augmentent, et il devient sensible si cette copie l'est.
+    /// Renvoie `None` pour un texte qui ne mérite pas de Capture (vide).
+    pub fn capture_text_marked(
+        &mut self,
+        text: &str,
+        app: Option<&AppSource>,
+        sensitive: bool,
         now: Timestamp,
     ) -> Result<Option<Captured>> {
         if !is_capturable(text) {
@@ -90,15 +111,16 @@ impl Store {
         let now = Timestamp(newest.map_or(now.0, |newest| now.0.max(newest + 1)));
         let captured = match find_by_text(&tx, text)? {
             Some(existing) => {
-                let item = existing.recopied(app.cloned(), now);
+                let item = existing.recopied(app.cloned(), sensitive, now);
                 tx.execute(
                     "UPDATE items SET app_bundle_id = ?1, app_name = ?2, last_copied_at = ?3,
-                     uses = ?4 WHERE id = ?5",
+                     uses = ?4, sensitive = ?5 WHERE id = ?6",
                     params![
                         item.app.as_ref().and_then(|a| a.bundle_id.as_deref()),
                         item.app.as_ref().map(|a| a.name.as_str()),
                         item.last_copied_at.0,
                         item.uses,
+                        item.sensitive,
                         item.id.0,
                     ],
                 )?;
@@ -110,8 +132,8 @@ impl Store {
             None => {
                 tx.execute(
                     "INSERT INTO items (text, byte_size, fingerprint, app_bundle_id, app_name,
-                     first_copied_at, last_copied_at, uses)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
+                     first_copied_at, last_copied_at, uses, sensitive)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7)",
                     params![
                         text,
                         text.len() as i64,
@@ -119,6 +141,7 @@ impl Store {
                         app.and_then(|a| a.bundle_id.as_deref()),
                         app.map(|a| a.name.as_str()),
                         now.0,
+                        sensitive,
                     ],
                 )?;
                 Captured {
@@ -137,7 +160,7 @@ impl Store {
     pub fn recent(&self, limit: usize, max_chars: usize) -> Result<Vec<Item>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, substr(text, 1, ?2), byte_size, app_bundle_id, app_name,
-             first_copied_at, last_copied_at, uses
+             first_copied_at, last_copied_at, uses, sensitive
              FROM items ORDER BY last_copied_at DESC, id DESC LIMIT ?1",
         )?;
         let items = stmt
@@ -146,10 +169,10 @@ impl Store {
         Ok(items)
     }
 
-    /// Prépare le collage de l'Élément `id` : renvoie son texte complet, le remonte en
-    /// tête et augmente ses Utilisations. L'App source reste celle de la dernière copie.
-    /// Renvoie `None` si l'Élément n'existe plus.
-    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<String>> {
+    /// Prépare le collage de l'Élément `id` : renvoie son texte complet (et s'il est
+    /// sensible), le remonte en tête et augmente ses Utilisations. L'App source reste
+    /// celle de la dernière copie. Renvoie `None` si l'Élément n'existe plus.
+    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<Pasted>> {
         let tx = self.conn.transaction()?;
         let item = tx
             .query_row(
@@ -166,14 +189,17 @@ impl Store {
             row.get(0)
         })?;
         let now = Timestamp(now.0.max(newest + 1));
-        let text = item.text.clone();
-        let item = item.recopied(None, now);
+        let pasted = Pasted {
+            text: item.text.clone(),
+            sensitive: item.sensitive,
+        };
+        let item = item.recopied(None, false, now);
         tx.execute(
             "UPDATE items SET last_copied_at = ?1, uses = ?2 WHERE id = ?3",
             params![item.last_copied_at.0, item.uses, item.id.0],
         )?;
         tx.commit()?;
-        Ok(Some(text))
+        Ok(Some(pasted))
     }
 
     /// Vrai si l'icône de l'app `bundle_id` est déjà enregistrée.
@@ -289,9 +315,9 @@ impl Store {
     }
 
     /// Applique la Rétention enregistrée à l'instant `now` : supprime les Éléments
-    /// trop anciens puis les plus anciens tant que le plafond est dépassé, avec leurs
-    /// binaires. Épingles et Collections sont épargnées. Renvoie le nombre d'Éléments
-    /// supprimés.
+    /// trop anciens (Éléments sensibles de plus de 24 h compris) puis les plus anciens
+    /// tant que le plafond est dépassé, avec leurs binaires. Épingles et Collections
+    /// sont épargnées. Renvoie le nombre d'Éléments supprimés.
     pub fn apply_retention(&mut self, now: Timestamp) -> Result<usize> {
         let policy = self.retention_policy()?;
         let doomed = items_to_delete(&self.retention_candidates()?, policy, now);
@@ -318,7 +344,7 @@ impl Store {
                     byte_size + COALESCE(
                         (SELECT SUM(b.byte_size) FROM item_binaries b WHERE b.item_id = items.id),
                         0),
-                    pinned_at IS NOT NULL, collection_id IS NOT NULL
+                    pinned_at IS NOT NULL, collection_id IS NOT NULL, sensitive
              FROM items",
         )?;
         let candidates = stmt
@@ -331,6 +357,7 @@ impl Store {
                         pinned: row.get(3)?,
                         in_collection: row.get(4)?,
                     },
+                    sensitive: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -394,6 +421,9 @@ impl Store {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
+             -- Un Élément supprimé (secret de plus de 24 h) ne reste pas dans les pages
+             -- libres du fichier.
+             PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
              INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1);",
         )?;
@@ -463,6 +493,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
              CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
     }
+    if version < 4 {
+        // Éléments sensibles (#14, ADR 0004).
+        tx.execute_batch("ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;")?;
+    }
     tx.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION],
@@ -471,8 +505,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-const ITEM_COLUMNS: &str =
-    "id, text, byte_size, app_bundle_id, app_name, first_copied_at, last_copied_at, uses";
+const ITEM_COLUMNS: &str = "id, text, byte_size, app_bundle_id, app_name, first_copied_at, \
+     last_copied_at, uses, sensitive";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let bundle_id: Option<String> = row.get(3)?;
@@ -485,6 +519,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         first_copied_at: Timestamp(row.get(5)?),
         last_copied_at: Timestamp(row.get(6)?),
         uses: row.get(7)?,
+        sensitive: row.get(8)?,
     })
 }
 
@@ -723,8 +758,12 @@ mod tests {
             .capture_text("récent", Some(&notes()), Timestamp(2_000))
             .unwrap();
         // Horloge qui recule : le collage passe quand même en tête.
-        let text = store.use_for_paste(pasted, Timestamp(500)).unwrap();
-        assert_eq!(text.as_deref(), Some(long.as_str()));
+        let text = store
+            .use_for_paste(pasted, Timestamp(500))
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.text, long);
+        assert!(!text.sensitive);
         let items = store.recent(10, 10).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, pasted);
@@ -837,7 +876,7 @@ mod tests {
         drop(conn);
 
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let items = store.recent(10, 100).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "récent");
@@ -860,7 +899,10 @@ mod tests {
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
         assert_eq!(texts(&store), ["récent"]);
         drop(store);
-        assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 3);
+        assert_eq!(
+            Store::open(&path).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
     }
 
     #[test]
@@ -1039,5 +1081,104 @@ mod tests {
         capture(&mut store, "b", 3_000);
         assert_eq!(store.apply_retention(NOW).unwrap(), 1);
         assert_eq!(texts(&store), ["b"]);
+    }
+
+    fn capture_sensitive(store: &mut Store, text: &str, hours_ago: i64) -> ItemId {
+        store
+            .capture_text_marked(text, None, true, Timestamp(NOW.0 - hours_ago * DAY / 24))
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn a_sensitive_copy_is_kept_flagged_and_pastes_its_full_text() {
+        let mut store = Store::open_in_memory().unwrap();
+        let secret = capture_sensitive(&mut store, "hunter2", 1);
+        capture(&mut store, "ordinaire", 0);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(
+            items.iter().map(|item| item.sensitive).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let pasted = store.use_for_paste(secret, NOW).unwrap().unwrap();
+        assert_eq!(
+            pasted,
+            Pasted {
+                text: "hunter2".into(),
+                sensitive: true
+            }
+        );
+        assert!(store.recent(1, 100).unwrap()[0].sensitive);
+    }
+
+    #[test]
+    fn recopying_as_sensitive_flags_the_existing_item_for_good() {
+        let mut store = Store::open_in_memory().unwrap();
+        capture(&mut store, "123456", 2);
+        capture_sensitive(&mut store, "123456", 1);
+        capture(&mut store, "123456", 0);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].sensitive);
+        assert_eq!(items[0].uses, 3);
+    }
+
+    #[test]
+    fn a_sensitive_item_older_than_a_day_is_deleted_unless_pinned() {
+        // Scénario 4, de bout en bout.
+        // Une Capture passe toujours devant les précédentes : capturer du plus ancien
+        // au plus récent.
+        let mut store = Store::open_in_memory().unwrap();
+        capture(&mut store, "ordinaire", 2);
+        let pinned = capture_sensitive(&mut store, "secret épinglé", 30);
+        pin(&store, pinned);
+        capture_sensitive(&mut store, "vieux secret", 25);
+        capture_sensitive(&mut store, "secret récent", 23);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(
+            texts(&store),
+            ["secret récent", "secret épinglé", "ordinaire"]
+        );
+    }
+
+    #[test]
+    fn pasting_a_sensitive_item_counts_as_a_copy_for_its_24_hours() {
+        // Décision du plan : un collage remet le secret dans le presse-papiers, comme
+        // une copie ; ses 24 h repartent de là.
+        let mut store = Store::open_in_memory().unwrap();
+        let secret = capture_sensitive(&mut store, "secret", 30);
+        store
+            .use_for_paste(secret, Timestamp(NOW.0 - 2 * DAY / 24))
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.apply_retention(NOW).unwrap(), 0);
+        assert_eq!(store.apply_retention(Timestamp(NOW.0 + DAY)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_version_3_database_file_is_migrated_to_non_sensitive_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        capture(&mut store, "avant", 1);
+        drop(store);
+        // Retour au schéma 3 : sans la colonne `sensitive`.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE items DROP COLUMN sensitive;
+             UPDATE meta SET value = 3 WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "avant");
+        assert!(!items[0].sensitive);
+        capture_sensitive(&mut store, "après", 0);
+        assert!(store.recent(1, 100).unwrap()[0].sensitive);
     }
 }

@@ -12,9 +12,11 @@
 "preview.app" = "Copied from"
 "preview.copied" = "Last copied"
 "preview.size" = "Size"
+"preview.sensitive_hint" = "Sensitive item: hover over it or hold ⌥ to show it."
 "preview.uses" = "Times copied"
 
 "help.navigate" = "Move"
+"help.reveal" = "Show"
 "help.close" = "Close"
 "help.paste" = "Paste"
 "help.copy" = "Copy"

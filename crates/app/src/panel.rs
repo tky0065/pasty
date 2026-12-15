@@ -3,21 +3,24 @@
 //! À gauche, l'Historique groupé par jour ; à droite, l'aperçu de l'Élément sélectionné.
 //! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
 //! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
+//! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
+//! maintient pas ⌥ ([`Reveal`]).
 
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::NaiveDate;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, Image, KeyBinding,
-    ListAlignment, ListState, SharedString, Subscription, Window, WindowBounds, WindowHandle,
-    WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px, size,
+    ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent, SharedString,
+    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions,
+    div, img, list, prelude::*, px, size,
 };
 use pasty_core::{Item, ItemId};
 use pasty_platform::{PreviousApp, accessibility_granted, post_paste_keystroke};
 
 use crate::{
     format,
-    history::{Row, Rows, Selection},
+    history::{Reveal, Row, Rows, Selection},
     i18n::Catalog,
     notice,
     theme::Theme,
@@ -53,6 +56,9 @@ const LABEL_WIDTH: f32 = 112.;
 pub const PREVIEW_CHARS: usize = 20_000;
 /// Longueur maximale du résumé d'une ligne de la liste.
 const ROW_CHARS: usize = 200;
+/// Ce qu'affiche un Élément sensible masqué : toujours la même longueur, pour ne pas
+/// trahir celle du secret.
+const MASK: &str = "••••••••";
 
 /// Icônes des apps, par identifiant de bundle.
 pub type AppIcons = HashMap<String, Arc<Image>>;
@@ -78,6 +84,7 @@ pub struct Panel {
     content: PanelContent,
     rows: Rows,
     selection: Selection,
+    reveal: Reveal,
     list: ListState,
     _subscriptions: [Subscription; 2],
 }
@@ -139,6 +146,7 @@ impl Panel {
             copier,
             paste_allowed: accessibility_granted(),
             selection: Selection::new(content.items.len()),
+            reveal: Reveal::default(),
             content,
             rows,
             list,
@@ -206,12 +214,30 @@ impl Panel {
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selection.select(index);
+        self.reveal.select(self.selected_id());
         cx.notify();
+    }
+
+    /// ⌥ seul, maintenu, montre l'Élément sensible sélectionné ; relâché, il le masque.
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = event.modifiers == Modifiers::alt();
+        self.reveal.hold_key(held, self.selected_id());
+        cx.notify();
+    }
+
+    fn selected_id(&self) -> Option<ItemId> {
+        self.selected_item().map(|item| item.id)
     }
 
     /// Fait défiler la liste jusqu'à l'Élément sélectionné. Pour le premier, on montre
     /// aussi l'en-tête de son jour.
     fn reveal_selection(&mut self, cx: &mut Context<Self>) {
+        self.reveal.select(self.selected_id());
         if let Some(index) = self.selection.index() {
             let row = self.rows.row_of_item[index];
             let row = if index == 0 { 0 } else { row };
@@ -260,10 +286,17 @@ impl Panel {
             Row::Item(index) => {
                 let item = &self.content.items[index];
                 let selected = self.selection.index() == Some(index);
-                let (background, ink) = if selected {
-                    (theme.marker, theme.marker_ink)
+                let masked = !self.reveal.row_shows(item);
+                let (background, ink) = match (selected, masked) {
+                    (true, _) => (theme.marker, theme.marker_ink),
+                    (false, true) => (theme.list, theme.ink_muted),
+                    (false, false) => (theme.list, theme.ink),
+                };
+                let id = item.id;
+                let label = if masked {
+                    MASK.to_owned()
                 } else {
-                    (theme.list, theme.ink)
+                    row_label(&item.text, &self.catalog)
                 };
                 // La ligne occupe toute la largeur de la colonne, moins une marge : sans
                 // ce conteneur, la marge pousserait le surligneur hors de la colonne.
@@ -284,6 +317,12 @@ impl Panel {
                             .text_color(ink)
                             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                            .when(item.sensitive, |row| {
+                                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    this.reveal.hover_row(id, *hovered);
+                                    cx.notify();
+                                }))
+                            })
                             .child(self.app_icon(item, &theme))
                             .child(
                                 div()
@@ -291,7 +330,7 @@ impl Panel {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(13.))
-                                    .child(row_label(&item.text, &self.catalog)),
+                                    .child(label),
                             ),
                     )
                     .into_any_element()
@@ -347,7 +386,12 @@ impl Panel {
         )
     }
 
-    fn render_preview(&self, item: &Item, theme: &Theme) -> impl IntoElement {
+    fn render_preview(
+        &self,
+        item: &Item,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let catalog = &self.catalog;
         let app_name: SharedString = item.app.as_ref().map_or_else(
             || catalog.t("panel.unknown_app").to_owned().into(),
@@ -384,7 +428,27 @@ impl Panel {
                     .py(px(20.))
                     .text_size(px(13.))
                     .line_height(px(20.))
-                    .child(preview_text(item)),
+                    .when(item.sensitive, |content| {
+                        let id = item.id;
+                        content.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            this.reveal.hover_preview(id, *hovered);
+                            cx.notify();
+                        }))
+                    })
+                    .map(|content| {
+                        if self.reveal.preview_shows(item) {
+                            content.child(preview_text(item))
+                        } else {
+                            content.child(MASK).child(
+                                div()
+                                    .mt(px(8.))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(theme.ink_muted)
+                                    .child(catalog.t("preview.sensitive_hint").to_owned()),
+                            )
+                        }
+                    }),
             )
             .child(
                 div()
@@ -414,12 +478,15 @@ impl Panel {
                             ))
                             .into_any_element(),
                     ))
-                    .child(fact(
-                        "preview.size",
-                        div()
-                            .child(format::size(item.byte_size, catalog))
-                            .into_any_element(),
-                    ))
+                    // La taille d'un secret masqué trahirait sa longueur.
+                    .when(self.reveal.preview_shows(item), |facts| {
+                        facts.child(fact(
+                            "preview.size",
+                            div()
+                                .child(format::size(item.byte_size, catalog))
+                                .into_any_element(),
+                        ))
+                    })
                     .child(fact(
                         "preview.uses",
                         div().child(item.uses.to_string()).into_any_element(),
@@ -482,6 +549,10 @@ impl Panel {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
                     .child(hint("↑ ↓", "help.navigate"))
             })
+            .when(
+                self.selected_item().is_some_and(|item| item.sensitive),
+                |bar| bar.child(hint("⌥", "help.reveal")),
+            )
             .child(hint("esc", "help.close"))
     }
 }
@@ -516,7 +587,7 @@ impl Render for Panel {
                         )
                         .children(self.render_scroll_thumb(&theme)),
                 )
-                .child(self.render_preview(item, &theme))
+                .child(self.render_preview(item, &theme, cx))
                 .into_any_element(),
         };
         div()
@@ -526,6 +597,12 @@ impl Render for Panel {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::paste_selected))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.reveal.mouse_moved() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -737,6 +814,7 @@ mod tests {
             first_copied_at: pasty_core::Timestamp(0),
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
+            sensitive: false,
         };
         assert_eq!(preview_text(&item), "début");
         item.byte_size = 60_000;
