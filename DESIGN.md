@@ -157,7 +157,7 @@ Neutres froids (le bleu domine toujours le rouge) et un unique surligneur chaud.
 
 ## Layout
 
-Fenêtre de 720 x 460, sur une grille de 4 pt. De haut en bas : bande du haut de 44 pt (champ de recherche, les Filtres viendront à côté), corps, barre d'aide de 28 pt. Le corps se divise en liste de 300 pt (filet de 1 px à droite) et aperçu flexible.
+Fenêtre de 720 x 460, sur une grille de 4 pt. De haut en bas : bande du haut de 44 pt (champ de recherche), bande des Filtres de 32 pt dessous (masquée pendant l'aperçu agrandi), corps, barre d'aide de 28 pt. Le corps se divise en liste de 300 pt (filet de 1 px à droite) et aperçu flexible.
 
 - **Liste :** lignes de 32 pt, marge latérale de 8 pt autour de chaque ligne, rembourrage interne de 8 pt, icône de 16 pt, écart de 8 pt entre icône et texte, 8 pt de marge en bas.
 - **En-tête de jour :** 16 pt de rembourrage à gauche et en haut, 4 pt en bas. À partir du deuxième groupe, 8 pt d'espace puis un filet de 1 px ouvre le jour.
@@ -221,7 +221,7 @@ Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection
 Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte défilable en 13/20 (les 20 000 premiers caractères, comme l'aperçu). Un Élément sensible y reste masqué comme dans l'aperçu. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
 
 ### Barre d'aide
-28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `⇧⏎ Sans mise en forme` (seulement pour un texte enrichi affiché), `↑ ↓ Parcourir`, `⌘1…9 Coller par rang` et `⌘⌫ Supprimer` (absents sans résultat), `espace Agrandir` (absent sans résultat ou quand le champ contient du texte, Espace y tapant alors une espace), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `⇧⏎ Sans mise en forme` (seulement pour un texte enrichi affiché), `↑ ↓ Parcourir`, `⌘1…9 Coller par rang` et `⌘K Actions` (absents sans résultat ; ⌘⌫ Supprimer et ⌘P Épingler figurent dans le Menu d'actions), `espace Agrandir` (absent sans résultat ou quand le champ contient du texte, Espace y tapant alors une espace), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
 
 ### Curseur de défilement
 4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
@@ -262,9 +262,16 @@ Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras,
 ### Recherche
 Champ dans la bande du haut, focalisé à l'ouverture : fond `key`, rayon 6, 13 pt, curseur d'un point en encre ; le focus se lit par un filet `ink-muted` d'un point, jamais par le surligneur. Pendant une recherche, la liste perd ses jours pour un seul en-tête « N résultats », classés par pertinence ; les correspondances sont en semi-gras dans les lignes, en semi-gras sur fond `key` dans l'aperçu (le surligneur reste à la sélection). Sans résultat : « Aucun résultat » centré, comme les états vides. L'aperçu agrandi remplace le champ par le libellé de l'Élément, puis le rend au retour.
 
+### Filtres
+Bande de 32 pt sous le champ, papier du cadre, filet de 1 px dessous ; 16 pt de marge (le bord des pastilles s'aligne sur celui du champ), 4 pt entre les pastilles. Une pastille par Filtre (Tout, Texte, Liens, Images, Fichiers, Épingles ; les Collections s'y ajouteront) : 20 pt de haut, 8 pt de rembourrage, rayon 4, 12 pt. **Actif :** fond `key`, encre pleine, semi-gras. **Inactif :** encre atténuée, survol `hover` et encre pleine. Jamais de surligneur. À droite, `⇥ Filtre suivant` en 11 pt atténué : ⇥ et ⇧⇥ parcourent les Filtres, le clic en choisit un. Changer de Filtre ramène la sélection en tête ; Filtre et recherche se combinent. États vides propres : « Aucune Épingle » (indice ⌘P) et « Rien de ce type » (indice ⇥).
+
+### Épingle
+Sans recherche, les Épingles ouvrent la liste sous l'en-tête « Épingles » (style des en-têtes de jour), au-dessus des jours. Chaque ligne épinglée porte à droite une punaise dessinée de 12 pt (SVG monochrome, jamais d'emoji), en encre atténuée, en `marker-ink` sur le surligneur. ⌘P épingle ou désépingle ; la sélection suit l'Élément à sa nouvelle place.
+
+### Menu d'actions
+⌘K sur l'Élément sélectionné. Posé en bas à droite, 8 pt au-dessus de la barre d'aide et du bord droit, 264 pt de large ; papier de la liste, filet de 1 px, rayon 6, 4 pt de rembourrage vertical, aucune ombre. Lignes de 32 pt comme celles du Panneau (rembourrage 8, rayon 6, 13 pt) : seule l'action que ⏎ exécutera prend le surligneur ; raccourci à droite en keycap 11 pt (`⏎`, `⇧⏎`, `⌘P`, `⌘⌫`). Actions : Coller, Coller sans mise en forme (absent pour une image sans texte), Épingler ou Désépingler, Supprimer ; « Copier… » sans la permission Accessibilité. ↑ ↓ et le survol choisissent, ⏎ et le clic exécutent, ⌘K, Échap ou un clic à côté referment. Tant qu'il est ouvert, la frappe ne va pas au champ. Le menu ne montre pas le contenu de l'Élément : un Élément sensible y reste masqué.
+
 ### Surfaces à venir
-- **Pastilles de Filtre :** même rayon et même fond que les keycaps étendus à 4 pt de hauteur ; actif = encre pleine sur `key` en semi-gras, jamais de surligneur.
-- **Menu d'actions :** liste sur `paper-list`, lignes de 32 pt identiques à celles du Panneau ; seule la ligne qui sera exécutée prend le surligneur. Raccourcis à droite, en keycaps.
 - **Réglages :** mêmes couches de papier, libellés 13 pt, aide en 12 pt atténué, séparateurs en filets, pas de cartes.
 
 ### Écarts connus (non canonisés)

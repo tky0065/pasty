@@ -4,6 +4,7 @@
 //! ce que l'utilisateur copie, puis affiche ou masque le Panneau à la demande. Au premier
 //! lancement, affiche l'Accueil.
 
+mod action_menu;
 mod assets;
 mod data_dir;
 mod format;
@@ -52,6 +53,9 @@ const TEXT_READING_RETRY: Duration = Duration::from_secs(60);
 
 /// Intervalle entre deux passages de la Rétention, après celui du lancement.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Variable d'environnement qui ouvre le Panneau au lancement (build de développement).
+const OPEN_PANEL_VAR: &str = "PASTY_OPEN_PANEL";
 
 /// Variable d'environnement qui affiche le temps d'ouverture du Panneau.
 const TIMING_VAR: &str = "PASTY_TIMING";
@@ -325,6 +329,20 @@ impl History {
             })
     }
 
+    /// Épingle ou désépingle l'Élément `id` (⌘P dans le Panneau).
+    fn set_pinned(&mut self, id: ItemId, pinned: bool) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        match store.set_pinned(id, pinned, Timestamp::now()) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("pasty : Épingle non enregistrée : {error:#}");
+                false
+            }
+        }
+    }
+
     /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau).
     fn delete(&mut self, id: ItemId) -> bool {
         let Some(store) = self.store.as_mut() else {
@@ -395,6 +413,11 @@ fn main() {
                     None
                 }
             };
+            // Build de développement : `PASTY_OPEN_PANEL` ouvre le Panneau au lancement, pour
+            // les captures d'écran sans simuler de frappe.
+            if cfg!(debug_assertions) && std::env::var_os(OPEN_PANEL_VAR).is_some() {
+                events_tx.unbounded_send(PlatformEvent::TogglePanel).ok();
+            }
             // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
             let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
                 Ok(shortcut) => Some(shortcut),
@@ -517,6 +540,10 @@ async fn run_event_loop(
         deleter: {
             let history = history.clone();
             Rc::new(move |id| history.borrow_mut().delete(id))
+        },
+        pinner: {
+            let history = history.clone();
+            Rc::new(move |id, pinned| history.borrow_mut().set_pinned(id, pinned))
         },
         reader: {
             let history = history.clone();

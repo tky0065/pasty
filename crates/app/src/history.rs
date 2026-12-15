@@ -8,6 +8,8 @@ use pasty_core::{DayBucket, Item, ItemId, group_by_day};
 /// Une ligne de la liste du Panneau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
+    /// En-tête des Épingles, au-dessus des jours.
+    Pinned,
     /// En-tête d'un groupe de jour.
     Day(DayBucket),
     /// En-tête des résultats d'une recherche, avec leur nombre.
@@ -24,20 +26,32 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// L'Historique sans recherche : `items` va du plus récent au plus ancien et chaque
-    /// jour reçoit son en-tête.
-    pub fn by_day(items: &[Item], today: NaiveDate) -> Rows {
-        let dates: Vec<NaiveDate> = items
+    /// L'Historique sans recherche : `visible` (indices dans `items`, tels que les
+    /// range [`pasty_core::listed`]) commence par les Épingles, sous leur propre en-tête,
+    /// puis va du plus récent au plus ancien, chaque jour sous son en-tête.
+    pub fn by_day(items: &[Item], visible: &[usize], today: NaiveDate) -> Rows {
+        let pins = visible
             .iter()
-            .map(|item| item.last_copied_at.local_date())
+            .take_while(|&&index| items[index].pinned)
+            .count();
+        let dates: Vec<NaiveDate> = visible[pins..]
+            .iter()
+            .map(|&index| items[index].last_copied_at.local_date())
             .collect();
-        let mut rows = Vec::with_capacity(items.len() + 8);
-        let mut row_of_item = Vec::with_capacity(items.len());
+        let mut rows = Vec::with_capacity(visible.len() + 8);
+        let mut row_of_item = Vec::with_capacity(visible.len());
+        if pins > 0 {
+            rows.push(Row::Pinned);
+            for at in 0..pins {
+                row_of_item.push(rows.len());
+                rows.push(Row::Item(at));
+            }
+        }
         for group in group_by_day(&dates, today) {
             rows.push(Row::Day(group.bucket));
-            for index in group.start..group.start + group.len {
+            for at in pins + group.start..pins + group.start + group.len {
                 row_of_item.push(rows.len());
-                rows.push(Row::Item(index));
+                rows.push(Row::Item(at));
             }
         }
         Rows { rows, row_of_item }
@@ -60,6 +74,16 @@ impl Rows {
             row_of_item: (1..=len).collect(),
         }
     }
+}
+
+/// Place à sélectionner après ⌘P : celle de l'Élément `index` dans la nouvelle liste
+/// `visible`, ou `fallback` (sa place d'avant, donc le voisin) s'il en est sorti, par
+/// exemple désépinglé sous le Filtre Épingles.
+pub fn place_after(visible: &[usize], index: usize, fallback: usize) -> usize {
+    visible
+        .iter()
+        .position(|&shown| shown == index)
+        .unwrap_or(fallback)
 }
 
 /// Élément sélectionné parmi `len`, déplacé par ↑/↓ sans sortir de la liste.
@@ -205,6 +229,7 @@ mod tests {
             last_copied_at: at,
             uses: 1,
             sensitive: false,
+            pinned: false,
         }
     }
 
@@ -297,7 +322,7 @@ mod tests {
     #[test]
     fn each_day_gets_a_header_before_its_items() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        let rows = Rows::by_day(&[item(14), item(14), item(10)], today);
+        let rows = Rows::by_day(&[item(14), item(14), item(10)], &[0, 1, 2], today);
         let earlier = DayBucket::Earlier(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
         assert_eq!(
             rows.rows,
@@ -313,9 +338,55 @@ mod tests {
     }
 
     #[test]
+    fn pins_get_their_own_header_above_the_days() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let pinned = Item {
+            pinned: true,
+            ..item(1)
+        };
+        let items = [item(14), pinned, item(13)];
+        let visible = pasty_core::listed(&items, pasty_core::Filter::All);
+        assert_eq!(visible, vec![1, 0, 2]);
+        let rows = Rows::by_day(&items, &visible, today);
+        assert_eq!(
+            rows.rows,
+            vec![
+                Row::Pinned,
+                Row::Item(0),
+                Row::Day(DayBucket::Today),
+                Row::Item(1),
+                Row::Day(DayBucket::Yesterday),
+                Row::Item(2),
+            ]
+        );
+        assert_eq!(rows.row_of_item, vec![1, 3, 5]);
+        // Filtre sans Épingle : pas d'en-tête des Épingles.
+        let rows = Rows::by_day(&items, &[0], today);
+        assert_eq!(rows.rows, vec![Row::Day(DayBucket::Today), Row::Item(0)]);
+    }
+
+    #[test]
+    fn the_selection_follows_a_pinned_item_or_falls_to_its_neighbour() {
+        use pasty_core::{Filter, listed};
+        let mut items = vec![item(14), item(13), item(12)];
+        // ⌘P sur le troisième : il passe en tête, la sélection le suit.
+        items[2].pinned = true;
+        let all = listed(&items, Filter::All);
+        assert_eq!(place_after(&all, 2, 2), 0);
+        // Sous le Filtre Épingles, le désépingler le fait sortir : la sélection reste à
+        // sa place, sur le voisin (ou est bornée par `Selection::at`).
+        items[0].pinned = true;
+        items[2].pinned = false;
+        let pins = listed(&items, Filter::Pinned);
+        assert_eq!(pins, vec![0]);
+        assert_eq!(place_after(&pins, 2, 1), 1);
+        assert_eq!(Selection::at(pins.len(), 1).index(), Some(0));
+    }
+
+    #[test]
     fn an_empty_history_has_no_rows() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        assert_eq!(Rows::by_day(&[], today).rows, vec![]);
+        assert_eq!(Rows::by_day(&[], &[], today).rows, vec![]);
     }
 
     #[test]

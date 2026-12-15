@@ -8,13 +8,16 @@ use gpui::{AssetSource, SharedString};
 pub const LINK_ICON: &str = "icons/link.svg";
 /// Icône du texte enrichi.
 pub const RICH_TEXT_ICON: &str = "icons/rich-text.svg";
+/// Punaise d'un Élément épinglé.
+pub const PIN_ICON: &str = "icons/pin.svg";
 
-const ICONS: [(&str, &[u8]); 2] = [
+const ICONS: [(&str, &[u8]); 3] = [
     (LINK_ICON, include_bytes!("../assets/icons/link.svg")),
     (
         RICH_TEXT_ICON,
         include_bytes!("../assets/icons/rich-text.svg"),
     ),
+    (PIN_ICON, include_bytes!("../assets/icons/pin.svg")),
 ];
 
 /// Source des icônes pour GPUI.
@@ -48,6 +51,6 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"), "{name}");
         }
         assert!(Assets.load("icons/absente.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 2);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 3);
     }
 }
