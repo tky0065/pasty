@@ -15,7 +15,7 @@ use pasty_core::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Version du schéma que ce code sait lire et écrire.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 /// Dossier des Représentations binaires, à côté de la base (ADR 0003).
 const BINARIES_DIR: &str = "binaries";
@@ -49,9 +49,11 @@ pub struct NewImage<'a> {
     pub thumbnail: Option<&'a Thumbnail>,
     /// Le texte copié avec elle (adresse de l'image), éventuellement vide.
     pub text: &'a str,
+    /// Copie signalée confidentielle : Élément sensible.
+    pub sensitive: bool,
 }
 
-/// Ce qu'il faut remettre dans le presse-papiers pour coller un Élément.
+/// Contenu d'un Élément à remettre dans le presse-papiers, selon son Type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteContent {
     /// Le texte complet.
@@ -72,6 +74,15 @@ pub struct Captured {
     pub id: ItemId,
     /// Faux quand un Élément identique existait déjà : il est remonté en tête.
     pub is_new: bool,
+}
+
+/// Ce qu'il faut remettre dans le presse-papiers pour coller un Élément.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pasted {
+    /// Le contenu à remettre.
+    pub content: PasteContent,
+    /// Élément sensible : le presse-papiers doit le signaler comme confidentiel.
+    pub sensitive: bool,
 }
 
 impl Store {
@@ -105,13 +116,25 @@ impl Store {
         Ok(version)
     }
 
-    /// Enregistre un texte copié. Un texte identique déjà présent n'est pas dupliqué :
-    /// l'Élément existant remonte en tête et ses Utilisations augmentent.
-    /// Renvoie `None` pour un texte qui ne mérite pas de Capture (vide).
+    /// Enregistre un texte copié ordinaire (voir [`Store::capture_text_marked`]).
     pub fn capture_text(
         &mut self,
         text: &str,
         app: Option<&AppSource>,
+        now: Timestamp,
+    ) -> Result<Option<Captured>> {
+        self.capture_text_marked(text, app, false, now)
+    }
+
+    /// Enregistre un texte copié, Élément sensible si `sensitive`. Un texte identique
+    /// déjà présent n'est pas dupliqué : l'Élément existant remonte en tête, ses
+    /// Utilisations augmentent, et il devient sensible si cette copie l'est.
+    /// Renvoie `None` pour un texte qui ne mérite pas de Capture (vide).
+    pub fn capture_text_marked(
+        &mut self,
+        text: &str,
+        app: Option<&AppSource>,
+        sensitive: bool,
         now: Timestamp,
     ) -> Result<Option<Captured>> {
         if !is_capturable(text) {
@@ -122,10 +145,13 @@ impl Store {
         let captured = upsert(
             &tx,
             existing,
-            ItemKind::Text,
-            text,
-            fingerprint(text),
-            app,
+            Copy {
+                kind: ItemKind::Text,
+                text,
+                print: fingerprint(text),
+                app,
+                sensitive,
+            },
             now,
         )?;
         tx.commit()?;
@@ -134,11 +160,12 @@ impl Store {
 
     /// Enregistre des fichiers copiés (dans le Finder), par leurs chemins : jamais leur
     /// contenu, quelle que soit leur taille. Les mêmes fichiers recopiés font remonter
-    /// l'Élément existant. Renvoie `None` sans fichier.
+    /// l'Élément existant. Élément sensible si `sensitive`. Renvoie `None` sans fichier.
     pub fn capture_files(
         &mut self,
         paths: &[PathBuf],
         app: Option<&AppSource>,
+        sensitive: bool,
         now: Timestamp,
     ) -> Result<Option<Captured>> {
         if paths.is_empty() {
@@ -150,10 +177,13 @@ impl Store {
         let captured = upsert(
             &tx,
             existing,
-            ItemKind::File,
-            &text,
-            fingerprint(&text),
-            app,
+            Copy {
+                kind: ItemKind::File,
+                text: &text,
+                print: fingerprint(&text),
+                app,
+                sensitive,
+            },
             now,
         )?;
         tx.commit()?;
@@ -172,7 +202,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<Option<Captured>> {
         if !keeps_binary(image.bytes.len() as u64) {
-            return self.capture_text(image.text, app, now);
+            return self.capture_text_marked(image.text, app, image.sensitive, now);
         }
         let dir = self
             .binaries_dir
@@ -183,7 +213,18 @@ impl Store {
         let print = fingerprint_bytes(image.bytes);
         let tx = self.conn.transaction()?;
         let existing = find_image(&tx, &dir, print, image.bytes)?;
-        let captured = upsert(&tx, existing, ItemKind::Image, image.text, print, app, now)?;
+        let captured = upsert(
+            &tx,
+            existing,
+            Copy {
+                kind: ItemKind::Image,
+                text: image.text,
+                print,
+                app,
+                sensitive: image.sensitive,
+            },
+            now,
+        )?;
         let item = captured.id;
         if !captured.is_new {
             tx.commit()?;
@@ -233,7 +274,7 @@ impl Store {
                     CASE WHEN items.kind = 'file' THEN items.text
                          ELSE substr(items.text, 1, ?2) END,
                     items.byte_size, app_bundle_id, app_name, first_copied_at,
-                    last_copied_at, uses, items.kind,
+                    last_copied_at, uses, items.kind, sensitive,
                     c.id, c.byte_size, c.width, c.height, t.id
              FROM items
              LEFT JOIN item_binaries c
@@ -246,16 +287,16 @@ impl Store {
         let items = stmt
             .query_map(params![limit as i64, max_chars as i64], |row| {
                 let mut item = read_item(row)?;
-                let content: Option<i64> = row.get(9)?;
+                let content: Option<i64> = row.get(10)?;
                 if let (Some(dir), Some(content)) = (dir, content) {
                     item.image = Some(ImageFiles {
                         content: binary_path(dir, content),
-                        byte_size: row.get::<_, i64>(10)?.max(0) as u64,
+                        byte_size: row.get::<_, i64>(11)?.max(0) as u64,
                         thumbnail: row
-                            .get::<_, Option<i64>>(13)?
+                            .get::<_, Option<i64>>(14)?
                             .map(|id| binary_path(dir, id)),
-                        width: row.get::<_, Option<u32>>(11)?.unwrap_or(0),
-                        height: row.get::<_, Option<u32>>(12)?.unwrap_or(0),
+                        width: row.get::<_, Option<u32>>(12)?.unwrap_or(0),
+                        height: row.get::<_, Option<u32>>(13)?.unwrap_or(0),
                     });
                 }
                 Ok(item)
@@ -265,10 +306,10 @@ impl Store {
     }
 
     /// Prépare le collage de l'Élément `id` : renvoie ce qu'il faut remettre dans le
-    /// presse-papiers (texte complet, fichiers ou image), le remonte en tête et augmente
-    /// ses Utilisations. L'App source reste celle de la dernière copie.
-    /// Renvoie `None` si l'Élément n'existe plus.
-    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<PasteContent>> {
+    /// presse-papiers (texte complet, fichiers ou image, et s'il est sensible), le remonte
+    /// en tête et augmente ses Utilisations. L'App source reste celle de la dernière
+    /// copie. Renvoie `None` si l'Élément n'existe plus.
+    pub fn use_for_paste(&mut self, id: ItemId, now: Timestamp) -> Result<Option<Pasted>> {
         let tx = self.conn.transaction()?;
         let item = tx
             .query_row(
@@ -313,13 +354,17 @@ impl Store {
                 }
             }
         };
-        let item = item.recopied(None, now);
+        let pasted = Pasted {
+            content,
+            sensitive: item.sensitive,
+        };
+        let item = item.recopied(None, false, now);
         tx.execute(
             "UPDATE items SET last_copied_at = ?1, uses = ?2 WHERE id = ?3",
             params![item.last_copied_at.0, item.uses, item.id.0],
         )?;
         tx.commit()?;
-        Ok(Some(content))
+        Ok(Some(pasted))
     }
 
     /// Vrai si l'icône de l'app `bundle_id` est déjà enregistrée.
@@ -407,6 +452,44 @@ impl Store {
         Ok(path)
     }
 
+    /// Ajoute la vignette d'une image déjà enregistrée sans elle (elle se calcule hors du
+    /// thread principal, après la Capture) et note les dimensions de l'image. Sans effet
+    /// si l'Élément a disparu entre-temps ou a déjà sa vignette.
+    pub fn set_thumbnail(&mut self, item: ItemId, thumbnail: &Thumbnail) -> Result<()> {
+        let dir = self
+            .binaries_dir
+            .clone()
+            .context("une base en mémoire ne garde pas de binaires")?;
+        let tx = self.conn.transaction()?;
+        let (contents, thumbnails): (i64, i64) = tx.query_row(
+            "SELECT COUNT(*) FILTER (WHERE role = 'content'),
+                    COUNT(*) FILTER (WHERE role = 'thumbnail')
+             FROM item_binaries WHERE item_id = ?1",
+            [item.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if contents == 0 || thumbnails > 0 {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE item_binaries SET width = ?1, height = ?2
+             WHERE item_id = ?3 AND role = 'content'",
+            params![thumbnail.width, thumbnail.height, item.0],
+        )?;
+        let binary = Binary {
+            role: THUMBNAIL_ROLE,
+            uti: Some(PNG_TYPE),
+            width: None,
+            height: None,
+        };
+        let path = insert_binary(&tx, &dir, item, &thumbnail.png, binary)?;
+        if let Err(error) = tx.commit() {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     /// Chemins des fichiers binaires de l'Élément `item`.
     pub fn binary_paths(&self, item: ItemId) -> Result<Vec<PathBuf>> {
         let Some(dir) = self.binaries_dir.as_deref() else {
@@ -434,9 +517,9 @@ impl Store {
     }
 
     /// Applique la Rétention enregistrée à l'instant `now` : supprime les Éléments
-    /// trop anciens puis les plus anciens tant que le plafond est dépassé, avec leurs
-    /// binaires. Épingles et Collections sont épargnées. Renvoie le nombre d'Éléments
-    /// supprimés.
+    /// trop anciens (Éléments sensibles de plus de 24 h compris) puis les plus anciens
+    /// tant que le plafond est dépassé, avec leurs binaires. Épingles et Collections
+    /// sont épargnées. Renvoie le nombre d'Éléments supprimés.
     pub fn apply_retention(&mut self, now: Timestamp) -> Result<usize> {
         let policy = self.retention_policy()?;
         let doomed = items_to_delete(&self.retention_candidates()?, policy, now);
@@ -469,7 +552,7 @@ impl Store {
                     byte_size + COALESCE(
                         (SELECT SUM(b.byte_size) FROM item_binaries b WHERE b.item_id = items.id),
                         0),
-                    pinned_at IS NOT NULL, collection_id IS NOT NULL
+                    pinned_at IS NOT NULL, collection_id IS NOT NULL, sensitive
              FROM items",
         )?;
         let candidates = stmt
@@ -482,6 +565,7 @@ impl Store {
                         pinned: row.get(3)?,
                         in_collection: row.get(4)?,
                     },
+                    sensitive: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -545,6 +629,9 @@ impl Store {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
+             -- Un Élément supprimé (secret de plus de 24 h) ne reste pas dans les pages
+             -- libres du fichier.
+             PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
              INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1);",
         )?;
@@ -600,9 +687,24 @@ fn insert_binary(
     )
     .with_context(|| format!("binaire d'un Élément inconnu ({})", item.0))?;
     let path = binary_path(dir, tx.last_insert_rowid());
-    std::fs::write(&path, bytes)
-        .with_context(|| format!("écriture du binaire {}", path.display()))?;
+    if let Err(error) = std::fs::write(&path, bytes) {
+        // Un fichier écrit à moitié ne doit pas rester orphelin.
+        let _ = std::fs::remove_file(&path);
+        return Err(error).with_context(|| format!("écriture du binaire {}", path.display()));
+    }
     Ok(path)
+}
+
+/// Ce qu'une copie apporte à [`upsert`].
+#[derive(Clone, Copy)]
+struct Copy<'a> {
+    kind: ItemKind,
+    /// Texte de l'Élément (chemins pour des fichiers, adresse pour une image).
+    text: &'a str,
+    /// Empreinte qui retrouve un contenu identique.
+    print: i64,
+    app: Option<&'a AppSource>,
+    sensitive: bool,
 }
 
 /// Fait remonter l'Élément `existing` (nouvelle copie) ou en crée un. Une copie passe
@@ -610,27 +712,32 @@ fn insert_binary(
 fn upsert(
     tx: &Transaction<'_>,
     existing: Option<Item>,
-    kind: ItemKind,
-    text: &str,
-    print: i64,
-    app: Option<&AppSource>,
+    copy: Copy<'_>,
     now: Timestamp,
 ) -> Result<Captured> {
+    let Copy {
+        kind,
+        text,
+        print,
+        app,
+        sensitive,
+    } = copy;
     let newest: Option<i64> = tx.query_row("SELECT MAX(last_copied_at) FROM items", [], |row| {
         row.get(0)
     })?;
     let now = Timestamp(newest.map_or(now.0, |newest| now.0.max(newest + 1)));
     let captured = match existing {
         Some(existing) => {
-            let item = existing.recopied(app.cloned(), now);
+            let item = existing.recopied(app.cloned(), sensitive, now);
             tx.execute(
                 "UPDATE items SET app_bundle_id = ?1, app_name = ?2, last_copied_at = ?3,
-                 uses = ?4 WHERE id = ?5",
+                 uses = ?4, sensitive = ?5 WHERE id = ?6",
                 params![
                     item.app.as_ref().and_then(|a| a.bundle_id.as_deref()),
                     item.app.as_ref().map(|a| a.name.as_str()),
                     item.last_copied_at.0,
                     item.uses,
+                    item.sensitive,
                     item.id.0,
                 ],
             )?;
@@ -642,8 +749,8 @@ fn upsert(
         None => {
             tx.execute(
                 "INSERT INTO items (kind, text, byte_size, fingerprint, app_bundle_id, app_name,
-                 first_copied_at, last_copied_at, uses)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
+                 first_copied_at, last_copied_at, uses, sensitive)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1, ?8)",
                 params![
                     kind.key(),
                     text,
@@ -652,6 +759,7 @@ fn upsert(
                     app.and_then(|a| a.bundle_id.as_deref()),
                     app.map(|a| a.name.as_str()),
                     now.0,
+                    sensitive,
                 ],
             )?;
             Captured {
@@ -673,7 +781,7 @@ fn find_image(tx: &Transaction<'_>, dir: &Path, print: i64, bytes: &[u8]) -> Res
     ))?;
     let candidates = stmt
         .query_map(params![print, bytes.len() as i64], |row| {
-            Ok((read_item(row)?, row.get::<_, i64>(9)?))
+            Ok((read_item(row)?, row.get::<_, i64>(10)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (item, binary) in candidates {
@@ -733,6 +841,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         )?;
     }
     if version < 4 {
+        // Éléments sensibles (#14, ADR 0004).
+        tx.execute_batch("ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if version < 5 {
         // Images et fichiers (#7) : le Type d'élément, et le rôle, le type uniforme et
         // les dimensions de chaque binaire.
         tx.execute_batch(
@@ -751,10 +863,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-const ITEM_COLUMNS: &str =
-    "id, text, byte_size, app_bundle_id, app_name, first_copied_at, last_copied_at, uses, kind";
+const ITEM_COLUMNS: &str = "id, text, byte_size, app_bundle_id, app_name, first_copied_at, \
+     last_copied_at, uses, kind, sensitive";
 const ITEM_COLUMNS_QUALIFIED: &str = "items.id, items.text, items.byte_size, app_bundle_id, \
-     app_name, first_copied_at, last_copied_at, uses, items.kind";
+     app_name, first_copied_at, last_copied_at, uses, items.kind, sensitive";
 
 fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let bundle_id: Option<String> = row.get(3)?;
@@ -769,6 +881,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         first_copied_at: Timestamp(row.get(5)?),
         last_copied_at: Timestamp(row.get(6)?),
         uses: row.get(7)?,
+        sensitive: row.get(9)?,
     })
 }
 
@@ -1011,8 +1124,12 @@ mod tests {
             .capture_text("récent", Some(&notes()), Timestamp(2_000))
             .unwrap();
         // Horloge qui recule : le collage passe quand même en tête.
-        let text = store.use_for_paste(pasted, Timestamp(500)).unwrap();
-        assert_eq!(text, Some(PasteContent::Text(long.clone())));
+        let text = store
+            .use_for_paste(pasted, Timestamp(500))
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.content, PasteContent::Text(long.clone()));
+        assert!(!text.sensitive);
         let items = store.recent(10, 10).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, pasted);
@@ -1356,6 +1473,7 @@ mod tests {
                     uti: "public.png",
                     thumbnail: Some(&thumbnail),
                     text: "",
+                    sensitive: false,
                 },
                 Some(&safari()),
                 Timestamp(at),
@@ -1436,6 +1554,7 @@ mod tests {
             uti: "public.tiff",
             thumbnail: Some(&thumbnail),
             text: "https://a.fr/x.png",
+            sensitive: false,
         };
         let captured = store
             .capture_image(&image, None, Timestamp(2))
@@ -1455,6 +1574,7 @@ mod tests {
             uti: "public.tiff",
             thumbnail: None,
             text: "https://a.fr/énorme.tiff",
+            sensitive: false,
         };
         let captured = store
             .capture_image(&with_text, None, Timestamp(1))
@@ -1493,7 +1613,7 @@ mod tests {
             .unwrap();
         let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
         let captured = store
-            .capture_files(std::slice::from_ref(&video), None, Timestamp(1))
+            .capture_files(std::slice::from_ref(&video), None, false, Timestamp(1))
             .unwrap()
             .unwrap();
         let item = &store.recent(10, 100).unwrap()[0];
@@ -1504,7 +1624,10 @@ mod tests {
         assert_eq!(binary_rows(&store), 0);
         assert!(store.total_size().unwrap() < 1_000);
         assert_eq!(
-            store.use_for_paste(captured.id, Timestamp(2)).unwrap(),
+            store
+                .use_for_paste(captured.id, Timestamp(2))
+                .unwrap()
+                .map(|pasted| pasted.content),
             Some(PasteContent::Files(vec![video.clone()]))
         );
     }
@@ -1514,7 +1637,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let paths = vec![PathBuf::from("/tmp/a.pdf"), PathBuf::from("/tmp/b c.txt")];
         let first = store
-            .capture_files(&paths, None, Timestamp(1))
+            .capture_files(&paths, None, false, Timestamp(1))
             .unwrap()
             .unwrap();
         let text = store
@@ -1523,12 +1646,15 @@ mod tests {
             .unwrap();
         assert!(text.is_new);
         let again = store
-            .capture_files(&paths, None, Timestamp(3))
+            .capture_files(&paths, None, false, Timestamp(3))
             .unwrap()
             .unwrap();
         assert_eq!(again.id, first.id);
         assert!(!again.is_new);
-        assert_eq!(store.capture_files(&[], None, Timestamp(4)).unwrap(), None);
+        assert_eq!(
+            store.capture_files(&[], None, false, Timestamp(4)).unwrap(),
+            None
+        );
         // Des chemins longs ne sont jamais coupés à la lecture.
         let items = store.recent(10, 3).unwrap();
         assert_eq!(items[0].file_paths().len(), 2);
@@ -1576,8 +1702,10 @@ mod tests {
         let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
         let bytes = png(5);
         let captured = capture_png(&mut store, &bytes, 1);
-        let Some(PasteContent::Image { path, uti, text }) =
-            store.use_for_paste(captured.id, Timestamp(2)).unwrap()
+        let Some(PasteContent::Image { path, uti, text }) = store
+            .use_for_paste(captured.id, Timestamp(2))
+            .unwrap()
+            .map(|pasted| pasted.content)
         else {
             panic!("une image se colle comme une image");
         };
@@ -1596,6 +1724,7 @@ mod tests {
             uti: "public.tiff",
             thumbnail: None,
             text: "",
+            sensitive: false,
         };
         store.capture_image(&image, None, Timestamp(1)).unwrap();
         let item = &store.recent(1, 1).unwrap()[0];
@@ -1612,11 +1741,12 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let id = capture(&mut store, "ancien texte", 1);
         let file = store.attach_binary(id, &[1, 2, 3]).unwrap();
-        // Ramène la base à la version 3 : sans les colonnes ajoutées par la version 4.
+        // Ramène la base à la version 3 : sans les colonnes des versions 4 et 5.
         store
             .conn
             .execute_batch(
                 "ALTER TABLE items DROP COLUMN kind;
+                 ALTER TABLE items DROP COLUMN sensitive;
                  ALTER TABLE item_binaries DROP COLUMN role;
                  ALTER TABLE item_binaries DROP COLUMN uti;
                  ALTER TABLE item_binaries DROP COLUMN width;
@@ -1641,5 +1771,189 @@ mod tests {
         );
         assert!(store.delete_item(id).unwrap());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_version_4_database_file_with_sensitive_items_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let id = capture(&mut store, "ancien texte", 1);
+        let file = store.attach_binary(id, &[1, 2, 3]).unwrap();
+        // Ramène la base à la version 4 (#14) : Éléments sensibles, sans images ni fichiers.
+        store
+            .conn
+            .execute_batch(
+                "ALTER TABLE items DROP COLUMN kind;
+                 ALTER TABLE item_binaries DROP COLUMN role;
+                 ALTER TABLE item_binaries DROP COLUMN uti;
+                 ALTER TABLE item_binaries DROP COLUMN width;
+                 ALTER TABLE item_binaries DROP COLUMN height;
+                 UPDATE items SET sensitive = 1;
+                 UPDATE meta SET value = 4 WHERE key = 'schema_version';",
+            )
+            .unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let item = &store.recent(10, 100).unwrap()[0];
+        assert_eq!(item.kind, ItemKind::Text);
+        assert_eq!(item.text, "ancien texte");
+        assert!(item.sensitive);
+        assert_eq!(store.binary_paths(id).unwrap(), vec![file.clone()]);
+        assert!(
+            !store
+                .capture_text("ancien texte", None, NOW)
+                .unwrap()
+                .unwrap()
+                .is_new
+        );
+        assert!(store.delete_item(id).unwrap());
+        assert!(!file.exists());
+    }
+
+    fn capture_sensitive(store: &mut Store, text: &str, hours_ago: i64) -> ItemId {
+        store
+            .capture_text_marked(text, None, true, Timestamp(NOW.0 - hours_ago * DAY / 24))
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn a_sensitive_copy_is_kept_flagged_and_pastes_its_full_text() {
+        let mut store = Store::open_in_memory().unwrap();
+        let secret = capture_sensitive(&mut store, "hunter2", 1);
+        capture(&mut store, "ordinaire", 0);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(
+            items.iter().map(|item| item.sensitive).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let pasted = store.use_for_paste(secret, NOW).unwrap().unwrap();
+        assert_eq!(
+            pasted,
+            Pasted {
+                content: PasteContent::Text("hunter2".into()),
+                sensitive: true
+            }
+        );
+        assert!(store.recent(1, 100).unwrap()[0].sensitive);
+    }
+
+    #[test]
+    fn recopying_as_sensitive_flags_the_existing_item_for_good() {
+        let mut store = Store::open_in_memory().unwrap();
+        capture(&mut store, "123456", 2);
+        capture_sensitive(&mut store, "123456", 1);
+        capture(&mut store, "123456", 0);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].sensitive);
+        assert_eq!(items[0].uses, 3);
+    }
+
+    #[test]
+    fn a_sensitive_item_older_than_a_day_is_deleted_unless_pinned() {
+        // Scénario 4, de bout en bout.
+        // Une Capture passe toujours devant les précédentes : capturer du plus ancien
+        // au plus récent.
+        let mut store = Store::open_in_memory().unwrap();
+        capture(&mut store, "ordinaire", 2);
+        let pinned = capture_sensitive(&mut store, "secret épinglé", 30);
+        pin(&store, pinned);
+        capture_sensitive(&mut store, "vieux secret", 25);
+        capture_sensitive(&mut store, "secret récent", 23);
+        assert_eq!(store.apply_retention(NOW).unwrap(), 1);
+        assert_eq!(
+            texts(&store),
+            ["secret récent", "secret épinglé", "ordinaire"]
+        );
+    }
+
+    #[test]
+    fn pasting_a_sensitive_item_counts_as_a_copy_for_its_24_hours() {
+        // Décision du plan : un collage remet le secret dans le presse-papiers, comme
+        // une copie ; ses 24 h repartent de là.
+        let mut store = Store::open_in_memory().unwrap();
+        let secret = capture_sensitive(&mut store, "secret", 30);
+        store
+            .use_for_paste(secret, Timestamp(NOW.0 - 2 * DAY / 24))
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.apply_retention(NOW).unwrap(), 0);
+        assert_eq!(store.apply_retention(Timestamp(NOW.0 + DAY)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_version_3_database_file_is_migrated_to_non_sensitive_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        capture(&mut store, "avant", 1);
+        drop(store);
+        // Retour au schéma 3 : sans la colonne `sensitive` (4) ni celles des images (5).
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE items DROP COLUMN sensitive;
+             ALTER TABLE items DROP COLUMN kind;
+             ALTER TABLE item_binaries DROP COLUMN role;
+             ALTER TABLE item_binaries DROP COLUMN uti;
+             ALTER TABLE item_binaries DROP COLUMN width;
+             ALTER TABLE item_binaries DROP COLUMN height;
+             UPDATE meta SET value = 3 WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let items = store.recent(10, 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "avant");
+        assert!(!items[0].sensitive);
+        capture_sensitive(&mut store, "après", 0);
+        assert!(store.recent(1, 100).unwrap()[0].sensitive);
+    }
+
+    #[test]
+    fn a_thumbnail_can_be_added_after_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let image = NewImage {
+            bytes: &png(4),
+            uti: "public.png",
+            thumbnail: None,
+            text: "",
+            sensitive: false,
+        };
+        let id = store
+            .capture_image(&image, None, Timestamp(1))
+            .unwrap()
+            .unwrap()
+            .id;
+        store.set_thumbnail(id, &thumb()).unwrap();
+        // Une deuxième fois, ou pour un Élément texte ou disparu : rien ne change.
+        store.set_thumbnail(id, &thumb()).unwrap();
+        let text = capture(&mut store, "texte", 0);
+        store.set_thumbnail(text, &thumb()).unwrap();
+        store.set_thumbnail(ItemId(999), &thumb()).unwrap();
+        assert_eq!(binary_rows(&store), 2);
+
+        let item = store
+            .recent(10, 10)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == id)
+            .unwrap();
+        let files = item.image.unwrap();
+        assert_eq!((files.width, files.height), (1_280, 720));
+        assert_eq!(
+            std::fs::read(files.thumbnail.unwrap()).unwrap(),
+            vec![7; 16]
+        );
+        assert!(store.delete_item(id).unwrap());
+        assert_eq!(binary_rows(&store), 0);
     }
 }

@@ -9,14 +9,15 @@ pub mod size;
 
 pub use day::{DayBucket, DayGroup, day_bucket, group_by_day};
 pub use item::{
-    AppSource, ImageFiles, Item, ItemId, Timestamp, fingerprint, fingerprint_bytes, is_capturable,
-    join_paths,
+    AppSource, CONCEALED_MARKER, ImageFiles, Item, ItemId, SENSITIVE_MARKERS, Timestamp,
+    fingerprint, fingerprint_bytes, is_capturable, is_sensitive_marker, join_paths,
 };
 pub use kind::{
     ItemKind, MAX_BINARY_BYTES, THUMBNAIL_PIXELS, Thumbnail, classify, keeps_binary, thumbnail,
 };
 pub use language::{Language, resolve_language};
 pub use retention::{
-    Exemption, RetentionCandidate, RetentionPeriod, RetentionPolicy, items_to_delete,
+    Exemption, RetentionCandidate, RetentionPeriod, RetentionPolicy, SENSITIVE_MAX_AGE_MS,
+    items_to_delete,
 };
 pub use size::{SizeUnit, human_size};

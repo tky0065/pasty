@@ -1,10 +1,13 @@
 //! La Rétention : quels Éléments supprimer parce qu'ils sont trop anciens ou que
-//! l'Historique dépasse sa taille maximale. Les Épingles et les Collections en sont
-//! exemptées.
+//! l'Historique dépasse sa taille maximale. Les Éléments sensibles ne vivent que 24 h.
+//! Les Épingles et les Collections en sont exemptées.
 
 use crate::{ItemId, Timestamp};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+
+/// Âge maximal d'un Élément sensible, quelle que soit la durée choisie (ADR 0004).
+pub const SENSITIVE_MAX_AGE_MS: i64 = DAY_MS;
 
 /// Durée de conservation choisie par l'utilisateur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,25 +102,33 @@ pub struct RetentionCandidate {
     /// Taille totale de l'Élément, binaires compris, en octets.
     pub size: u64,
     pub exemption: Exemption,
+    /// Élément sensible : 24 h au plus, même si la durée choisie est plus longue.
+    pub sensitive: bool,
 }
 
 /// Les Éléments à supprimer à l'instant `now` : d'abord ceux strictement plus anciens
-/// que la durée, puis, tant que la taille totale dépasse le plafond, les plus anciens
-/// des restants. Les Éléments exemptés comptent dans la taille totale mais ne sont
-/// jamais supprimés.
+/// que la durée (24 h au plus pour un Élément sensible), puis, tant que la taille
+/// totale dépasse le plafond, les plus anciens des restants. Les Éléments exemptés
+/// comptent dans la taille totale mais ne sont jamais supprimés.
 pub fn items_to_delete(
     candidates: &[RetentionCandidate],
     policy: RetentionPolicy,
     now: Timestamp,
 ) -> Vec<ItemId> {
-    let cutoff = policy
-        .period
-        .max_age_ms()
-        .map(|max_age| now.0.saturating_sub(max_age));
+    let max_age = policy.period.max_age_ms();
+    let sensitive_max_age = Some(max_age.map_or(SENSITIVE_MAX_AGE_MS, |max_age| {
+        max_age.min(SENSITIVE_MAX_AGE_MS)
+    }));
     let mut doomed = Vec::new();
     let mut kept: Vec<&RetentionCandidate> = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        let too_old = cutoff.is_some_and(|cutoff| candidate.last_copied_at.0 < cutoff);
+        let max_age = if candidate.sensitive {
+            sensitive_max_age
+        } else {
+            max_age
+        };
+        let too_old = max_age
+            .is_some_and(|max_age| candidate.last_copied_at.0 < now.0.saturating_sub(max_age));
         if too_old && !candidate.exemption.is_exempt() {
             doomed.push(candidate.id);
         } else {
@@ -160,6 +171,17 @@ mod tests {
             last_copied_at: Timestamp(NOW.0 - days_ago * DAY_MS),
             size,
             exemption,
+            sensitive: false,
+        }
+    }
+
+    fn sensitive(id: i64, hours_ago: i64, exemption: Exemption) -> RetentionCandidate {
+        RetentionCandidate {
+            id: ItemId(id),
+            last_copied_at: Timestamp(NOW.0 - hours_ago * DAY_MS / 24),
+            size: 10,
+            exemption,
+            sensitive: true,
         }
     }
 
@@ -213,6 +235,39 @@ mod tests {
         ];
         let doomed = items_to_delete(&items, RetentionPolicy::default(), NOW);
         assert_eq!(doomed, ids(&[1]));
+    }
+
+    #[test]
+    fn a_sensitive_item_older_than_a_day_is_deleted_unless_pinned() {
+        // Scénario 4.
+        let items = [
+            sensitive(1, 25, Exemption::default()),
+            sensitive(2, 25, PINNED),
+            sensitive(3, 25, IN_COLLECTION),
+            sensitive(4, 23, Exemption::default()),
+            candidate(5, 2, 10, Exemption::default()),
+        ];
+        for period in RetentionPeriod::ALL {
+            let doomed = items_to_delete(&items, policy(period, u64::MAX), NOW);
+            let expected: &[i64] = if period == RetentionPeriod::OneDay {
+                &[1, 5]
+            } else {
+                &[1]
+            };
+            assert_eq!(doomed, ids(expected), "{period:?}");
+        }
+    }
+
+    #[test]
+    fn a_sensitive_item_exactly_a_day_old_is_kept() {
+        let at_limit = sensitive(1, 24, Exemption::default());
+        let just_over = RetentionCandidate {
+            id: ItemId(2),
+            last_copied_at: Timestamp(at_limit.last_copied_at.0 - 1),
+            ..at_limit
+        };
+        let doomed = items_to_delete(&[at_limit, just_over], RetentionPolicy::default(), NOW);
+        assert_eq!(doomed, ids(&[2]));
     }
 
     #[test]

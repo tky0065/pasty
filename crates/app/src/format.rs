@@ -110,7 +110,12 @@ pub fn files_label(paths: &[&Path], catalog: &Catalog) -> String {
 
 /// Fin d'une liste de fichiers coupée : « et 3 autres ».
 pub fn more_files(hidden: usize, catalog: &Catalog) -> String {
-    fill(catalog.t("panel.more_files"), &[("n", hidden.to_string())])
+    let key = if hidden == 1 {
+        "panel.more_files_one"
+    } else {
+        "panel.more_files"
+    };
+    fill(catalog.t(key), &[("n", hidden.to_string())])
 }
 
 fn date_parts(date: NaiveDate, catalog: &Catalog) -> [(&'static str, String); 4] {
@@ -181,6 +186,8 @@ mod tests {
         assert_eq!(files_label(&[a, b, c], &en()), "rapport.pdf and 2 more");
         assert_eq!(files_label(&[], &en()), "");
         assert_eq!(file_name(c), "/");
+        assert_eq!(more_files(1, &fr()), "et 1 autre");
+        assert_eq!(more_files(3, &en()), "and 3 more");
     }
 
     #[test]

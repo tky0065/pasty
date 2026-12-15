@@ -184,7 +184,15 @@ Icône d'App, résumé sur une ligne tronquée (13 pt), 32 pt de haut.
 - **Sélectionnée :** fond `marker`, texte `marker-ink`, sans survol.
 - **Contenu :** espaces et retours à la ligne réduits à un espace ; un Élément fait seulement d'espaces affiche « Espaces seulement » (`panel.blank`).
 - **Image :** après l'icône d'App, vignette de 20 pt recadrée (rayon 4, fond `key` tant qu'elle charge ou si elle manque), puis « Image 2400 × 1600 ».
+- **Élément sensible masqué :** ni vignette ni icône de fichier, seulement le masque.
 - **Fichiers :** après l'icône d'App, icône Finder du premier fichier à 20 pt, puis son nom (« rapport.pdf et 2 autres »). Vignette et icône occupent la même place : les libellés s'alignent.
+
+### Élément sensible masqué
+Un Élément sensible (mot de passe, code à usage unique : ADR 0004) se lit « •••••••• », huit puces quelle que soit la longueur du secret.
+- **Ligne :** les puces en encre atténuée au repos, en `marker-ink` une fois sélectionnée ; l'icône d'App source reste visible pour reconnaître l'Élément.
+- **Aperçu :** les mêmes puces en 13/20, puis, 8 pt dessous, l'indice 12/18 atténué « Élément sensible : survolez-le ou maintenez ⌥ pour l'afficher. » Les faits restent affichés, sauf Taille, masquée avec le contenu (elle trahirait la longueur du secret).
+- **Révélation :** le survol ne compte qu'après un premier mouvement de souris dans le Panneau ; survoler la ligne montre la ligne (et l'aperçu si elle est sélectionnée) ; survoler le contenu de l'aperçu montre l'aperçu ; maintenir ⌥ seul montre l'Élément sélectionné. Quitter l'Élément (souris sortie, ⌥ relâché, sélection déplacée) le masque à nouveau, sans transition. Aucune couleur ni icône de cadenas : les puces suffisent.
+- **Barre d'aide :** `⌥ Afficher` s'ajoute après `↑ ↓ Parcourir` quand l'Élément sélectionné est sensible.
 
 ### En-tête de jour
 Date de marge de cahier : « Aujourd'hui », « Hier », puis « jeudi 3 mars » (année ajoutée si différente). 11 pt semi-gras, encre atténuée. Chaque groupe après le premier s'ouvre sur un filet de 1 px.
@@ -201,7 +209,7 @@ Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection
 - **Plusieurs fichiers :** liste défilable de lignes de 32 pt (icône 16 pt, nom 13 pt, encre atténuée pour un fichier absent), arrêtée à 200 par « et N autres ».
 
 ### Aperçu agrandi
-Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte complet défilable en 13/20. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
+Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte défilable en 13/20 (les 20 000 premiers caractères, comme l'aperçu). Un Élément sensible y reste masqué comme dans l'aperçu. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
 
 ### Barre d'aide
 28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `↑ ↓ Parcourir` et `espace Agrandir` (absents si l'historique est vide), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.

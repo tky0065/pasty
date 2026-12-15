@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSImage, NSPasteboard, NSPasteboardWriting, NSRunningApplication, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSData, NSSize, NSString, NSURL};
-use pasty_core::{ItemKind, classify, keeps_binary};
+use pasty_core::{CONCEALED_MARKER, ItemKind, classify, is_sensitive_marker, keeps_binary};
 
 use crate::focus::is_other_app;
 
@@ -76,6 +76,9 @@ pub struct CopiedImage {
 pub struct Copied {
     pub clip: Clip,
     pub app: Option<FrontApp>,
+    /// Copie signalée confidentielle (`org.nspasteboard.ConcealedType`…) : à capturer
+    /// comme Élément sensible.
+    pub sensitive: bool,
 }
 
 /// Application au premier plan au moment d'une copie.
@@ -163,20 +166,17 @@ impl ClipboardWatcher {
         if !self.tracker.changed(self.pasteboard.changeCount()) {
             return None;
         }
+        let types = self.types();
         Some(Copied {
-            clip: self.read()?,
+            clip: self.read(&types)?,
             app: FrontApp::frontmost(),
+            sensitive: is_sensitive_marker(&types),
         })
     }
 
     /// Le contenu actuel, réduit au Type d'élément retenu par [`classify`]. Une image
-    /// de plus de 50 Mo n'est pas copiée en mémoire : il n'en reste que son texte.
-    fn read(&self) -> Option<Clip> {
-        let types: Vec<String> = self
-            .pasteboard
-            .types()
-            .map(|types| types.iter().map(|t| t.to_string()).collect())
-            .unwrap_or_default();
+    /// de plus de 50 Mo n'est pas gardée : il n'en reste que son texte.
+    fn read(&self, types: &[String]) -> Option<Clip> {
         let has = |wanted: &str| types.iter().any(|t| t == wanted);
         let image_type = IMAGE_TYPES.into_iter().find(|t| has(t));
         let text = self
@@ -205,10 +205,25 @@ impl ClipboardWatcher {
                             text: text.unwrap_or_default(),
                         }))
                     }
-                    _ => as_text(text),
+                    Some(data) => {
+                        eprintln!(
+                            "pasty : image de {} octets, au-delà de 50 Mo : seul son texte est gardé",
+                            data.length()
+                        );
+                        as_text(text)
+                    }
+                    None => as_text(text),
                 }
             }
         }
+    }
+
+    /// Types uniformes présents dans le presse-papiers.
+    fn types(&self) -> Vec<String> {
+        self.pasteboard
+            .types()
+            .map(|types| types.iter().map(|t| t.to_string()).collect())
+            .unwrap_or_default()
     }
 
     /// Chemins des fichiers copiés, un par élément du presse-papiers.
@@ -229,8 +244,10 @@ impl ClipboardWatcher {
 
     /// Remplace le contenu du presse-papiers par `text`, sans que ce changement soit
     /// ensuite signalé comme une copie. Renvoie `false` si macOS l'a refusé.
-    pub fn write_text(&mut self, text: &str) -> bool {
-        self.replace(|pasteboard| {
+    /// `concealed` le marque confidentiel, comme l'avait fait l'app source d'un Élément
+    /// sensible, pour que les autres gestionnaires de presse-papiers le traitent de même.
+    pub fn write_text(&mut self, text: &str, concealed: bool) -> bool {
+        self.replace(concealed, |pasteboard| {
             pasteboard.setString_forType(
                 &NSString::from_str(text),
                 &NSString::from_str(PLAIN_TEXT_TYPE),
@@ -240,7 +257,7 @@ impl ClipboardWatcher {
 
     /// Remplace le contenu du presse-papiers par ces fichiers, comme une copie dans le
     /// Finder. Renvoie `false` si macOS l'a refusé.
-    pub fn write_files(&mut self, paths: &[PathBuf]) -> bool {
+    pub fn write_files(&mut self, paths: &[PathBuf], concealed: bool) -> bool {
         let urls: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
             .iter()
             .map(|path| {
@@ -249,13 +266,13 @@ impl ClipboardWatcher {
             })
             .collect();
         let urls = NSArray::from_retained_slice(&urls);
-        self.replace(|pasteboard| pasteboard.writeObjects(&urls))
+        self.replace(concealed, |pasteboard| pasteboard.writeObjects(&urls))
     }
 
     /// Remplace le contenu du presse-papiers par une image de type `uti`, et son texte
     /// s'il n'est pas vide. Renvoie `false` si macOS l'a refusé.
-    pub fn write_image(&mut self, bytes: &[u8], uti: &str, text: &str) -> bool {
-        self.replace(|pasteboard| {
+    pub fn write_image(&mut self, bytes: &[u8], uti: &str, text: &str, concealed: bool) -> bool {
+        self.replace(concealed, |pasteboard| {
             let data = NSData::with_bytes(bytes);
             let image = pasteboard.setData_forType(Some(&data), &NSString::from_str(uti));
             image
@@ -268,10 +285,16 @@ impl ClipboardWatcher {
     }
 
     /// Vide le presse-papiers, y écrit avec `write`, puis prend ce changement comme
-    /// déjà vu : pasty ne capture pas ce qu'il remet lui-même.
-    fn replace(&mut self, write: impl FnOnce(&NSPasteboard) -> bool) -> bool {
+    /// déjà vu : pasty ne capture pas ce qu'il remet lui-même. `concealed` pose d'abord
+    /// le marqueur confidentiel : un secret ne doit jamais s'y trouver sans lui.
+    fn replace(&mut self, concealed: bool, write: impl FnOnce(&NSPasteboard) -> bool) -> bool {
         self.pasteboard.clearContents();
-        let written = write(&self.pasteboard);
+        let marked = !concealed
+            || self.pasteboard.setString_forType(
+                &NSString::from_str(""),
+                &NSString::from_str(CONCEALED_MARKER),
+            );
+        let written = marked && write(&self.pasteboard);
         self.tracker.sync(self.pasteboard.changeCount());
         written
     }
@@ -319,9 +342,12 @@ mod tests {
     #[test]
     fn written_text_reads_back_and_is_not_reported_as_a_copy() {
         let mut board = Private::new();
-        assert!(board.0.write_text("Bonjour"));
+        assert!(board.0.write_text("Bonjour", false));
         assert!(board.0.poll().is_none());
-        assert_eq!(board.0.read(), Some(Clip::Text("Bonjour".into())));
+        assert_eq!(
+            board.0.read(&board.0.types()),
+            Some(Clip::Text("Bonjour".into()))
+        );
     }
 
     #[test]
@@ -330,17 +356,17 @@ mod tests {
         // NSURL décompose les accents (NFD) des chemins inexistants : noms ASCII.
         let paths = vec![dir.join("pasty a.pdf"), dir.join("video (2).mov")];
         let mut board = Private::new();
-        assert!(board.0.write_files(&paths));
-        assert_eq!(board.0.read(), Some(Clip::Files(paths)));
+        assert!(board.0.write_files(&paths, false));
+        assert_eq!(board.0.read(&board.0.types()), Some(Clip::Files(paths)));
     }
 
     #[test]
     fn a_written_image_reads_back_with_its_type_and_text() {
         let mut board = Private::new();
         let bytes = b"\x89PNG\r\n\x1a\nfaux".to_vec();
-        assert!(board.0.write_image(&bytes, "public.png", ""));
+        assert!(board.0.write_image(&bytes, "public.png", "", false));
         assert_eq!(
-            board.0.read(),
+            board.0.read(&board.0.types()),
             Some(Clip::Image(CopiedImage {
                 bytes: bytes.clone(),
                 uti: "public.png".into(),
@@ -351,23 +377,26 @@ mod tests {
         assert!(
             board
                 .0
-                .write_image(&bytes, "public.tiff", "https://a.fr/x.png")
+                .write_image(&bytes, "public.tiff", "https://a.fr/x.png", false)
         );
-        let Some(Clip::Image(image)) = board.0.read() else {
+        let Some(Clip::Image(image)) = board.0.read(&board.0.types()) else {
             panic!("une image avec son adresse reste une image");
         };
         assert_eq!(image.uti, "public.tiff");
         assert_eq!(image.text, "https://a.fr/x.png");
         // Texte et rendu image (tableur) : c'est du texte.
-        assert!(board.0.write_image(&bytes, "public.png", "Total 42"));
-        assert_eq!(board.0.read(), Some(Clip::Text("Total 42".into())));
+        assert!(board.0.write_image(&bytes, "public.png", "Total 42", false));
+        assert_eq!(
+            board.0.read(&board.0.types()),
+            Some(Clip::Text("Total 42".into()))
+        );
     }
 
     #[test]
     fn an_empty_pasteboard_has_nothing_to_capture() {
         let mut board = Private::new();
-        assert!(board.0.write_text(""));
-        assert_eq!(board.0.read(), None);
+        assert!(board.0.write_text("", false));
+        assert_eq!(board.0.read(&board.0.types()), None);
     }
 
     #[test]

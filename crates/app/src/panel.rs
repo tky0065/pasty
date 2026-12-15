@@ -4,6 +4,8 @@
 //! (texte, image, ou icône et nom des fichiers). Espace l'agrandit à tout le Panneau.
 //! La bande du haut accueillera la recherche et les Filtres ; celle du bas, l'aide.
 //! ⏎ colle l'Élément sélectionné dans l'app qui était au premier plan ([`Panel::paste`]).
+//! Un Élément sensible est masqué (•••) tant qu'on ne le survole pas ou qu'on ne
+//! maintient pas ⌥ ([`Reveal`]).
 
 use std::{
     cell::RefCell,
@@ -17,16 +19,17 @@ use std::{
 use chrono::NaiveDate;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyBinding, ListAlignment, ListState, ObjectFit, RetainAllImageCache, SharedString,
-    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, actions,
-    div, img, list, prelude::*, px, size,
+    KeyBinding, ListAlignment, ListState, Modifiers, ModifiersChangedEvent, MouseMoveEvent,
+    ObjectFit, Resource, RetainAllImageCache, SharedString, Subscription, Window, WindowBounds,
+    WindowHandle, WindowId, WindowKind, WindowOptions, actions, div, img, list, prelude::*, px,
+    size,
 };
 use pasty_core::{ImageFiles, Item, ItemId, ItemKind};
 use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
 
 use crate::{
     format,
-    history::{Row, Rows, Selection},
+    history::{Reveal, Row, Rows, Selection},
     i18n::Catalog,
     notice,
     theme::Theme,
@@ -74,6 +77,9 @@ const MAX_FILE_ROWS: usize = 200;
 pub const PREVIEW_CHARS: usize = 20_000;
 /// Longueur maximale du résumé d'une ligne de la liste.
 const ROW_CHARS: usize = 200;
+/// Ce qu'affiche un Élément sensible masqué : toujours la même longueur, pour ne pas
+/// trahir celle du secret.
+const MASK: &str = "••••••••";
 
 /// Icônes des apps, par identifiant de bundle.
 pub type AppIcons = HashMap<String, Arc<Image>>;
@@ -101,12 +107,17 @@ pub struct Panel {
     content: PanelContent,
     /// Images affichées (vignettes, aperçus), libérées à la fermeture du Panneau.
     images: Entity<RetainAllImageCache>,
-    /// Icônes Finder des fichiers déjà affichés, demandées une fois par chemin.
+    /// Icônes Finder des fichiers déjà affichés, demandées une fois par chemin. GPUI
+    /// garde leur décodage dans son cache global : il y en a une par fichier distinct.
     file_icons: RefCell<HashMap<PathBuf, Option<Arc<Image>>>>,
+    /// Existence des fichiers affichés, vérifiée une fois par ouverture du Panneau : un
+    /// volume réseau absent ne fige pas chaque rendu.
+    file_exists: RefCell<HashMap<PathBuf, bool>>,
     /// Taille totale des fichiers d'un Élément, lue une fois sur le disque.
     file_sizes: RefCell<HashMap<ItemId, Option<u64>>>,
     rows: Rows,
     selection: Selection,
+    reveal: Reveal,
     list: ListState,
     _subscriptions: [Subscription; 2],
 }
@@ -171,8 +182,10 @@ impl Panel {
             enlarged: false,
             images: RetainAllImageCache::new(cx),
             file_icons: RefCell::default(),
+            file_exists: RefCell::default(),
             file_sizes: RefCell::default(),
             selection: Selection::new(content.items.len()),
+            reveal: Reveal::default(),
             content,
             rows,
             list,
@@ -240,24 +253,68 @@ impl Panel {
         cx.notify();
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.preview_image();
         self.selection.next();
+        self.forget_image(before, window, cx);
         self.reveal_selection(cx);
     }
 
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.preview_image();
         self.selection.previous();
+        self.forget_image(before, window, cx);
         self.reveal_selection(cx);
     }
 
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.preview_image();
         self.selection.select(index);
+        self.forget_image(before, window, cx);
+        self.reveal.select(self.selected_id());
         cx.notify();
+    }
+
+    /// Image entière montrée par l'aperçu de l'Élément sélectionné.
+    fn preview_image(&self) -> Option<PathBuf> {
+        self.selected_item()
+            .and_then(|item| item.image.as_ref())
+            .map(|image| image.content.clone())
+    }
+
+    /// Libère l'image entière de l'Élément quitté : décodée, une capture d'écran pèse
+    /// des dizaines de Mo, et parcourir l'Historique en accumulerait. Les vignettes
+    /// restent.
+    fn forget_image(&self, before: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+        if let Some(before) = before
+            && self.preview_image().as_ref() != Some(&before)
+        {
+            self.images.update(cx, |images, cx| {
+                images.remove(&Resource::from(before), window, cx);
+            });
+        }
+    }
+
+    /// ⌥ seul, maintenu, montre l'Élément sensible sélectionné ; relâché, il le masque.
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = event.modifiers == Modifiers::alt();
+        self.reveal.hold_key(held, self.selected_id());
+        cx.notify();
+    }
+
+    fn selected_id(&self) -> Option<ItemId> {
+        self.selected_item().map(|item| item.id)
     }
 
     /// Fait défiler la liste jusqu'à l'Élément sélectionné. Pour le premier, on montre
     /// aussi l'en-tête de son jour.
     fn reveal_selection(&mut self, cx: &mut Context<Self>) {
+        self.reveal.select(self.selected_id());
         if let Some(index) = self.selection.index() {
             let row = self.rows.row_of_item[index];
             let row = if index == 0 { 0 } else { row };
@@ -306,10 +363,17 @@ impl Panel {
             Row::Item(index) => {
                 let item = &self.content.items[index];
                 let selected = self.selection.index() == Some(index);
-                let (background, ink) = if selected {
-                    (theme.marker, theme.marker_ink)
+                let masked = !self.reveal.row_shows(item);
+                let (background, ink) = match (selected, masked) {
+                    (true, _) => (theme.marker, theme.marker_ink),
+                    (false, true) => (theme.list, theme.ink_muted),
+                    (false, false) => (theme.list, theme.ink),
+                };
+                let id = item.id;
+                let label = if masked {
+                    MASK.to_owned()
                 } else {
-                    (theme.list, theme.ink)
+                    item_label(item, &self.catalog)
                 };
                 // La ligne occupe toute la largeur de la colonne, moins une marge : sans
                 // ce conteneur, la marge pousserait le surligneur hors de la colonne.
@@ -329,16 +393,25 @@ impl Panel {
                             .bg(background)
                             .text_color(ink)
                             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(index, window, cx)
+                            }))
+                            .when(item.sensitive, |row| {
+                                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    this.reveal.hover_row(id, *hovered);
+                                    cx.notify();
+                                }))
+                            })
                             .child(self.app_icon(item, &theme))
-                            .children(self.kind_mark(item, &theme))
+                            // Une vignette trahirait un secret masqué.
+                            .children((!masked).then(|| self.kind_mark(item, &theme)).flatten())
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(13.))
-                                    .child(item_label(item, &self.catalog)),
+                                    .child(label),
                             ),
                     )
                     .into_any_element()
@@ -431,6 +504,14 @@ impl Panel {
         }
     }
 
+    fn exists(&self, path: &Path) -> bool {
+        *self
+            .file_exists
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| path.exists())
+    }
+
     fn file_icon(&self, path: &Path) -> Option<Arc<Image>> {
         self.file_icons
             .borrow_mut()
@@ -483,7 +564,8 @@ impl Panel {
         let picture = if width > 0. && height > 0. {
             picture.w(px(width)).h(px(height))
         } else {
-            picture.size_full()
+            // Dimensions inconnues : toute la place, l'image s'y ajuste.
+            picture.w(px(max.0 - 2.)).h(px(max.1 - 2.))
         };
         div()
             .flex_none()
@@ -530,7 +612,7 @@ impl Panel {
                         .text_color(theme.ink_muted)
                         .child(folder),
                 )
-                .when(!path.exists(), |view| {
+                .when(!self.exists(path), |view| {
                     view.child(
                         div()
                             .pt(px(8.))
@@ -547,7 +629,7 @@ impl Panel {
             .size_full()
             .overflow_y_scroll()
             .children(paths.iter().take(MAX_FILE_ROWS).map(|path| {
-                let exists = path.exists();
+                let exists = self.exists(path);
                 div()
                     .h(px(ROW_HEIGHT))
                     .flex()
@@ -575,6 +657,53 @@ impl Panel {
                         .child(format::more_files(hidden, &self.catalog)),
                 )
             })
+            .into_any_element()
+    }
+
+    /// Contenu de l'aperçu, masqué pour un Élément sensible tant qu'on ne le survole pas
+    /// ou qu'on ne le révèle pas au clavier (⌥).
+    fn revealable_content(
+        &self,
+        item: &Item,
+        enlarged: bool,
+        facts: usize,
+        scale: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = if self.reveal.preview_shows(item) {
+            self.content_view(item, enlarged, facts, scale, theme)
+        } else {
+            div()
+                .px(px(PREVIEW_MARGIN.0))
+                .py(px(PREVIEW_MARGIN.1))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .child(MASK)
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(theme.ink_muted)
+                        .child(self.catalog.t("preview.sensitive_hint").to_owned()),
+                )
+                .into_any_element()
+        };
+        let id = item.id;
+        div()
+            .id(("preview-reveal", id.0 as usize))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(item.sensitive, |area| {
+                area.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.reveal.hover_preview(id, *hovered);
+                    cx.notify();
+                }))
+            })
+            .child(content)
             .into_any_element()
     }
 
@@ -651,7 +780,13 @@ impl Panel {
         )
     }
 
-    fn render_preview(&self, item: &Item, scale: f32, theme: &Theme) -> impl IntoElement {
+    fn render_preview(
+        &self,
+        item: &Item,
+        scale: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let catalog = &self.catalog;
         let app_name: SharedString = item.app.as_ref().map_or_else(
             || catalog.t("panel.unknown_app").to_owned().into(),
@@ -677,14 +812,15 @@ impl Panel {
             .filter(|image| image.width > 0 && image.height > 0)
             .map(|image| format::dimensions(image.width, image.height));
         let size = self.displayed_size(item);
-        let facts = 3 + usize::from(dimensions.is_some()) + usize::from(size.is_some());
+        let shown = usize::from(self.reveal.preview_shows(item));
+        let facts = 3 + shown * (usize::from(dimensions.is_some()) + usize::from(size.is_some()));
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .bg(theme.preview)
-            .child(self.content_view(item, false, facts, scale, theme))
+            .child(self.revealable_content(item, false, facts, scale, theme, cx))
             .child(
                 div()
                     .flex_none()
@@ -713,18 +849,22 @@ impl Panel {
                             ))
                             .into_any_element(),
                     ))
-                    .children(dimensions.map(|dimensions| {
-                        fact(
-                            "preview.dimensions",
-                            div().child(dimensions).into_any_element(),
-                        )
-                    }))
-                    .children(size.map(|size| {
-                        fact(
-                            "preview.size",
-                            div().child(format::size(size, catalog)).into_any_element(),
-                        )
-                    }))
+                    // La taille d'un secret masqué trahirait sa longueur.
+                    .when(self.reveal.preview_shows(item), |facts| {
+                        facts
+                            .children(dimensions.map(|dimensions| {
+                                fact(
+                                    "preview.dimensions",
+                                    div().child(dimensions).into_any_element(),
+                                )
+                            }))
+                            .children(size.map(|size| {
+                                fact(
+                                    "preview.size",
+                                    div().child(format::size(size, catalog)).into_any_element(),
+                                )
+                            }))
+                    })
                     .child(fact(
                         "preview.uses",
                         div().child(item.uses.to_string()).into_any_element(),
@@ -789,6 +929,10 @@ impl Panel {
                 bar.child(hint("⏎", paste_label(self.paste_allowed)))
                     .child(hint("↑ ↓", "help.navigate"))
             })
+            .when(
+                self.selected_item().is_some_and(|item| item.sensitive),
+                |bar| bar.child(hint("⌥", "help.reveal")),
+            )
             .map(|bar| {
                 if self.enlarged {
                     bar.child(hints(&[space, "esc"], "help.shrink"))
@@ -808,7 +952,8 @@ impl Render for Panel {
         let scale = window.scale_factor();
         let enlarged = self.selected_item().filter(|_| self.enlarged);
         let title: SharedString = match enlarged {
-            Some(item) => item_label(item, &self.catalog).into(),
+            Some(item) if self.reveal.preview_shows(item) => item_label(item, &self.catalog).into(),
+            Some(_) => MASK.into(),
             None => self.catalog.t("panel.title").to_owned().into(),
         };
         let body = match self.selected_item() {
@@ -818,7 +963,7 @@ impl Render for Panel {
                 .flex()
                 .flex_col()
                 .bg(theme.preview)
-                .child(self.content_view(item, true, 0, scale, &theme))
+                .child(self.revealable_content(item, true, 0, scale, &theme, cx))
                 .into_any_element(),
             None => div()
                 .flex_1()
@@ -846,7 +991,7 @@ impl Render for Panel {
                         )
                         .children(self.render_scroll_thumb(&theme)),
                 )
-                .child(self.render_preview(item, scale, &theme))
+                .child(self.render_preview(item, scale, &theme, cx))
                 .into_any_element(),
         };
         div()
@@ -858,6 +1003,12 @@ impl Render for Panel {
             .on_action(cx.listener(Self::paste_selected))
             .on_action(cx.listener(Self::toggle_enlarged))
             .image_cache(self.images.clone())
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.reveal.mouse_moved() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1084,6 +1235,7 @@ mod tests {
             first_copied_at: pasty_core::Timestamp(0),
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
+            sensitive: false,
         };
         assert_eq!(item_label(&item, &catalog), "a.pdf et 1 autre");
         item.kind = ItemKind::Image;
@@ -1173,6 +1325,7 @@ mod tests {
             first_copied_at: pasty_core::Timestamp(0),
             last_copied_at: pasty_core::Timestamp(0),
             uses: 1,
+            sensitive: false,
         };
         assert_eq!(preview_text(&item), "début");
         item.byte_size = 60_000;
