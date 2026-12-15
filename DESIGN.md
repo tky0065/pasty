@@ -232,6 +232,12 @@ Après ⏎ sans permission Accessibilité. Petite fenêtre non activante (elle n
 ### Accueil
 Fenêtre native titrée de 480 pt, papier d'aperçu, marges de 24 pt, sections séparées par des filets. Titre 13 semi-gras, texte 13/20, aides 12/18 atténuées, keycaps en 12. État de la permission par une pastille de 8 pt dessinée (creuse = à faire, pleine = accordé), jamais de couleur. Bouton secondaire : fond `key`, 28 pt, rayon 6 (survol `thumb`). Case à cocher dessinée de 14 pt (aplat d'encre et coche tracée quand elle est cochée). Bande du bas de 52 pt sur papier du cadre ; bouton principal en aplat d'encre, texte papier d'aperçu, semi-gras, suivi du glyphe ⏎ : ⏎ le déclenche (pas Échap, qui validerait sans le vouloir l'ouverture de session). Le surligneur n'y apparaît pas.
 
+### Barre des menus
+Surfaces système, sans couleur du cahier : l'icône est une image « template » que macOS teint en clair et en sombre.
+- **Icône :** presse-papiers au trait (planchette au contour arrondi, pince pleine), 18 pt. **En pause :** deux barres de pause pleines dans la planchette, contour inchangé, info-bulle « pasty : capture en pause ». Jamais de grisé ni de couleur.
+- **Menu :** natif, groupes séparés par les filets système : « Ouvrir pasty » (⇧⌘V) ; « Mettre en pause la capture » (« Reprendre la capture » en pause) et « Effacer l'historique… » ; « Réglages… » (⌘,) ; « Quitter pasty » (⌘Q). Les points de suspension marquent les choix qui demandent une suite.
+- **Confirmation d'effacement :** `NSAlert` natif, style avertissement, au premier plan. Titre « Effacer l'historique ? », texte qui dit que tout part de ce Mac sauf les Épingles et les Collections. « Annuler », à droite, répond à Échap ; « Effacer » est destructif (rouge système). Aucun bouton ne répond à ⏎ : une frappe distraite n'efface rien. À la fermeture, le focus revient à l'app d'avant.
+
 ### États vides
 Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras, indice 12 pt atténué de 320 pt maximum, 4 pt entre les deux.
 - **Vide :** « Rien de copié pour l'instant » et un indice qui dit quoi faire.

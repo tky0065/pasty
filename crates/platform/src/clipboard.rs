@@ -190,6 +190,12 @@ impl ClipboardWatcher {
         })
     }
 
+    /// Prend le contenu actuel comme déjà vu, sans le lire : pendant une Pause de
+    /// capture, ce qui est copié ne doit pas être capturé à la reprise.
+    pub fn skip(&mut self) {
+        self.tracker.sync(self.pasteboard.changeCount());
+    }
+
     /// Le contenu actuel, réduit au Type d'élément retenu par [`classify`]. Une image
     /// de plus de 50 Mo n'est pas gardée : il n'en reste que son texte.
     fn read(&self, types: &[String]) -> Option<Clip> {
@@ -464,6 +470,27 @@ mod tests {
         assert_eq!(
             board.0.read(&board.0.types()),
             Some(Clip::Text("Bonjour".into()))
+        );
+    }
+
+    #[test]
+    fn a_skipped_copy_is_never_reported() {
+        let mut board = Private::new();
+        board.0.pasteboard.clearContents();
+        board.0.pasteboard.setString_forType(
+            &NSString::from_str("en pause"),
+            &NSString::from_str(PLAIN_TEXT_TYPE),
+        );
+        board.0.skip();
+        assert!(board.0.poll().is_none());
+        board.0.pasteboard.clearContents();
+        board.0.pasteboard.setString_forType(
+            &NSString::from_str("après"),
+            &NSString::from_str(PLAIN_TEXT_TYPE),
+        );
+        assert_eq!(
+            board.0.poll().map(|c| c.clip),
+            Some(Clip::Text("après".into()))
         );
     }
 

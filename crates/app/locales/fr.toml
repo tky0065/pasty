@@ -1,5 +1,15 @@
 "menu.open" = "Ouvrir pasty"
-"menu.quit" = "Quitter"
+"menu.pause" = "Mettre en pause la capture"
+"menu.resume" = "Reprendre la capture"
+"menu.clear_history" = "Effacer l'historique…"
+"menu.settings" = "Réglages…"
+"menu.quit" = "Quitter pasty"
+"menu.paused_tooltip" = "pasty : capture en pause"
+
+"clear.title" = "Effacer l'historique ?"
+"clear.message" = "Tout ce que pasty a gardé sera supprimé de ce Mac. Les Épingles et les Collections sont conservées."
+"clear.confirm" = "Effacer"
+"clear.cancel" = "Annuler"
 
 "panel.empty" = "Rien de copié pour l'instant"
 "panel.empty_hint" = "Copiez du texte, une image ou un fichier dans n'importe quelle app : il apparaîtra ici, prêt à être retrouvé."

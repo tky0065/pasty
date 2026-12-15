@@ -30,8 +30,8 @@ use pasty_core::{
     thumbnail,
 };
 use pasty_platform::{
-    Clip, ClipboardWatcher, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels, PlatformEvent,
-    PreviousApp, Shortcut,
+    Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
+    PlatformEvent, PreviousApp, Shortcut, confirm,
 };
 use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
 
@@ -60,6 +60,9 @@ struct History {
     watcher: ClipboardWatcher,
     /// Images capturées dont la vignette reste à calculer (Élément, fichier de l'image).
     thumbnails_to_make: Vec<(ItemId, PathBuf)>,
+    /// Pause de capture demandée depuis la barre des menus. Jamais enregistrée : elle
+    /// est levée au redémarrage.
+    paused: bool,
 }
 
 impl History {
@@ -91,6 +94,35 @@ impl History {
             watcher: ClipboardWatcher::new(),
             // Vignettes que pasty n'a pas eu le temps de calculer avant de quitter.
             thumbnails_to_make,
+            paused: false,
+        }
+    }
+
+    /// Met en pause ou reprend la Capture. Ce qui a été copié pendant la pause n'est
+    /// pas capturé à la reprise, même si c'est encore dans le presse-papiers.
+    fn set_paused(&mut self, paused: bool) {
+        if paused {
+            // Une copie faite juste avant la pause, pas encore lue, reste capturée.
+            self.poll();
+        } else {
+            // Une copie faite pendant la pause, pas encore vue, ne l'est jamais.
+            self.watcher.skip();
+        }
+        self.paused = paused;
+    }
+
+    /// « Effacer l'historique » confirmé : tout part, sauf les Épingles et les
+    /// Collections.
+    fn clear(&mut self) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        match store.clear_history() {
+            Ok(_) => {
+                // Ne garder que les vignettes en attente d'images encore là.
+                self.thumbnails_to_make = store.images_without_thumbnail().unwrap_or_default();
+            }
+            Err(error) => eprintln!("pasty : effacement de l'Historique impossible : {error:#}"),
         }
     }
 
@@ -103,9 +135,14 @@ impl History {
         }
     }
 
-    /// Capture ce qui a été copié depuis la dernière lecture. La vignette d'une nouvelle
+    /// Capture ce qui a été copié depuis la dernière lecture, sauf pendant une Pause
+    /// de capture. La vignette d'une nouvelle
     /// image viendra plus tard ([`History::thumbnails_to_make`]).
     fn poll(&mut self) {
+        if self.paused {
+            self.watcher.skip();
+            return;
+        }
         if let Some(Copied {
             clip,
             representations,
@@ -312,9 +349,14 @@ fn main() {
 
             let labels = MenuLabels {
                 open: catalog.t("menu.open").to_owned(),
+                pause: catalog.t("menu.pause").to_owned(),
+                resume: catalog.t("menu.resume").to_owned(),
+                clear_history: catalog.t("menu.clear_history").to_owned(),
+                settings: catalog.t("menu.settings").to_owned(),
                 quit: catalog.t("menu.quit").to_owned(),
+                paused_tooltip: catalog.t("menu.paused_tooltip").to_owned(),
             };
-            let menu_bar = match MenuBar::install(&labels, events_tx.clone()) {
+            let menu_bar = match MenuBar::install(labels, Shortcut::DEFAULT, events_tx.clone()) {
                 Ok(menu_bar) => Some(menu_bar),
                 Err(error) => {
                     eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
@@ -348,9 +390,10 @@ fn main() {
             })
             .detach();
             cx.spawn(async move |cx| {
-                // Garder l'icône et le raccourci vivants aussi longtemps que l'app.
-                let _platform = (menu_bar, shortcut);
-                run_event_loop(events, history, catalog, cx).await;
+                // Garder le raccourci vivant aussi longtemps que l'app ; l'icône vit dans
+                // la boucle, qui la met à jour.
+                let _shortcut = shortcut;
+                run_event_loop(events, history, catalog, menu_bar, cx).await;
             })
             .detach();
         });
@@ -393,6 +436,7 @@ async fn run_event_loop(
     mut events: mpsc::UnboundedReceiver<PlatformEvent>,
     history: Rc<RefCell<History>>,
     catalog: Rc<Catalog>,
+    menu_bar: Option<MenuBar>,
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
@@ -414,6 +458,28 @@ async fn run_event_loop(
     while let Some(event) = events.next().await {
         match event {
             PlatformEvent::Quit => cx.update(|cx| cx.quit()),
+            PlatformEvent::ToggleCapturePause => {
+                let paused = !history.borrow().paused;
+                history.borrow_mut().set_paused(paused);
+                if let Some(menu_bar) = &menu_bar {
+                    menu_bar.show_paused(paused);
+                }
+            }
+            PlatformEvent::ClearHistory => {
+                // La Capture continue pendant que le dialogue est ouvert ; les autres
+                // demandes attendent sa réponse.
+                let confirmed = confirm(Confirmation {
+                    title: catalog.t("clear.title").to_owned(),
+                    message: catalog.t("clear.message").to_owned(),
+                    confirm: catalog.t("clear.confirm").to_owned(),
+                    cancel: catalog.t("clear.cancel").to_owned(),
+                })
+                .await
+                .unwrap_or(false);
+                if confirmed {
+                    history.borrow_mut().clear();
+                }
+            }
             PlatformEvent::TogglePanel => {
                 // Fermer le Panneau s'il est encore ouvert. S'il a déjà été fermé
                 // (Échap, clic extérieur), la mise à jour échoue et on le rouvre.
