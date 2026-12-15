@@ -174,7 +174,8 @@ pub type AppIcons = HashMap<String, Arc<Image>>;
 pub struct PanelContent {
     /// Faux si l'Historique n'a pas pu être ouvert : rien n'est conservé.
     pub available: bool,
-    /// Du plus récent au plus ancien ; textes limités à [`PREVIEW_CHARS`] caractères.
+    /// Dans l'ordre de `Store::recent` (Épingles en tête), retrié par récence à
+    /// l'ouverture du Panneau ; textes limités à [`PREVIEW_CHARS`] caractères.
     pub items: Vec<Item>,
     pub icons: AppIcons,
     pub today: NaiveDate,

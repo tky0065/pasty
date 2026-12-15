@@ -59,6 +59,7 @@ Verdict : « prêt après corrections ».
 - **Important corrigé :** ⌘P menu ouvert laissait un menu périmé (voire invisible, focus piégé) quand l'Élément sortait du Filtre Épingles : ⌘P referme d'abord le menu.
 - **Mineur corrigé :** ex-aequo de la recherche départagés par l'indice, donc Épingles d'abord depuis que `recent` les lit en tête : le Panneau retrie l'Historique par récence à l'ouverture (`listed` remet les Épingles en tête de liste).
 - **Mineur corrigé :** la place de la sélection après ⌘P est une fonction pure testée (`history::place_after`).
+- **Contre-revue (fable, 942345c) :** « prêt » ; corrections confirmées, sans régression, variables de capture inactives en release. Dernier mineur (commentaire de `PanelContent::items`) corrigé.
 - Points vérifiés sans défaut par la revue : colonnes SQL, `set_pinned`, combinaison Filtre/recherche (jamais de `narrows` à travers un changement de Filtre), alignement de l'index, Éléments sensibles, liaisons clavier sans conflit avec le champ, catalogues.
 
 ## Essais manuels restants
