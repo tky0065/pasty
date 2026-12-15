@@ -4,10 +4,15 @@ use objc2::{AllocAnyThread, rc::Retained};
 use objc2_app_kit::{NSImage, NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSSize, NSString};
 
+use pasty_core::{SENSITIVE_MARKERS, is_sensitive_marker};
+
 use crate::focus::is_other_app;
 
 /// Type uniforme du texte brut dans le presse-papiers (`NSPasteboardTypeString`).
 const PLAIN_TEXT_TYPE: &str = "public.utf8-plain-text";
+
+/// Marqueur de contenu confidentiel (convention nspasteboard.org).
+const CONCEALED_TYPE: &str = SENSITIVE_MARKERS[0];
 
 /// Côté visé des icônes d'apps, en pixels (16 pt en Retina, avec de la marge).
 pub const ICON_PIXELS: isize = 64;
@@ -42,6 +47,9 @@ impl ChangeTracker {
 pub struct Copied {
     pub text: String,
     pub app: Option<FrontApp>,
+    /// Copie signalée confidentielle (`org.nspasteboard.ConcealedType`…) : à capturer
+    /// comme Élément sensible.
+    pub sensitive: bool,
 }
 
 /// Application au premier plan au moment d'une copie.
@@ -118,20 +126,34 @@ impl ClipboardWatcher {
             .pasteboard
             .stringForType(&NSString::from_str(PLAIN_TEXT_TYPE))?
             .to_string();
+        let types: Vec<String> = self
+            .pasteboard
+            .types()
+            .map(|types| types.iter().map(|kind| kind.to_string()).collect())
+            .unwrap_or_default();
         Some(Copied {
             text,
             app: FrontApp::frontmost(),
+            sensitive: is_sensitive_marker(&types),
         })
     }
 
     /// Remplace le contenu du presse-papiers par `text`, sans que ce changement soit
-    /// ensuite signalé comme une copie. Renvoie `false` si macOS l'a refusé.
-    pub fn write_text(&mut self, text: &str) -> bool {
+    /// ensuite signalé comme une copie. `concealed` le marque confidentiel, comme
+    /// l'avait fait l'app source d'un Élément sensible, pour que les autres
+    /// gestionnaires de presse-papiers le traitent de même. Renvoie `false` si macOS
+    /// l'a refusé.
+    pub fn write_text(&mut self, text: &str, concealed: bool) -> bool {
         self.pasteboard.clearContents();
-        let written = self.pasteboard.setString_forType(
+        let mut written = self.pasteboard.setString_forType(
             &NSString::from_str(text),
             &NSString::from_str(PLAIN_TEXT_TYPE),
         );
+        if written && concealed {
+            written = self
+                .pasteboard
+                .setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED_TYPE));
+        }
         self.tracker.sync(self.pasteboard.changeCount());
         written
     }

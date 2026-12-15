@@ -7,9 +7,13 @@ pub mod retention;
 pub mod size;
 
 pub use day::{DayBucket, DayGroup, day_bucket, group_by_day};
-pub use item::{AppSource, Item, ItemId, Timestamp, fingerprint, is_capturable};
+pub use item::{
+    AppSource, Item, ItemId, SENSITIVE_MARKERS, Timestamp, fingerprint, is_capturable,
+    is_sensitive_marker,
+};
 pub use language::{Language, resolve_language};
 pub use retention::{
-    Exemption, RetentionCandidate, RetentionPeriod, RetentionPolicy, items_to_delete,
+    Exemption, RetentionCandidate, RetentionPeriod, RetentionPolicy, SENSITIVE_MAX_AGE_MS,
+    items_to_delete,
 };
 pub use size::{SizeUnit, human_size};
