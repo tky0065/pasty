@@ -11,6 +11,7 @@ mod history;
 mod i18n;
 mod notice;
 mod panel;
+mod search_field;
 mod theme;
 mod welcome;
 
@@ -36,7 +37,7 @@ use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
-    panel::{AppIcons, Copier, Panel, PanelContent, PanelWindow, RepresentationsReader},
+    panel::{AppIcons, HistoryAccess, Panel, PanelContent, PanelWindow},
     welcome::Welcome,
 };
 
@@ -255,6 +256,20 @@ impl History {
         })
     }
 
+    /// Supprime l'Élément `id` et ses binaires (⌘⌫ dans le Panneau).
+    fn delete(&mut self, id: ItemId) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        match store.delete_item(id) {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!("pasty : suppression impossible : {error:#}");
+                false
+            }
+        }
+    }
+
     /// Ce que le Panneau montre. Lit d'abord le presse-papiers : un texte copié juste
     /// avant ⌘⇧V doit déjà y être, avec la bonne App source.
     fn panel_content(&mut self) -> PanelContent {
@@ -381,13 +396,20 @@ async fn run_event_loop(
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
-    let copier: Copier = {
+    let copier = {
         let history = history.clone();
         Rc::new(move |id, format| history.borrow_mut().copy_for_paste(id, format))
     };
-    let reader: RepresentationsReader = {
-        let history = history.clone();
-        Rc::new(move |id| history.borrow().representations(id))
+    let access = HistoryAccess {
+        copier,
+        deleter: {
+            let history = history.clone();
+            Rc::new(move |id| history.borrow_mut().delete(id))
+        },
+        reader: {
+            let history = history.clone();
+            Rc::new(move |id| history.borrow().representations(id))
+        },
     };
     while let Some(event) = events.next().await {
         match event {
@@ -406,15 +428,12 @@ async fn run_event_loop(
                 let previous_app = PreviousApp::capture();
                 let content = history.borrow_mut().panel_content();
                 let catalog = catalog.clone();
-                let copier = copier.clone();
-                let reader = reader.clone();
+                let access = access.clone();
                 let started = Instant::now();
                 let opening = cx.update(|cx| {
                     cx.activate(true);
                     cx.open_window(Panel::window_options(cx), move |window, cx| {
-                        cx.new(|cx| {
-                            Panel::new(content, catalog, previous_app, copier, reader, window, cx)
-                        })
+                        cx.new(|cx| Panel::new(content, catalog, previous_app, access, window, cx))
                     })
                 });
                 match opening.await {

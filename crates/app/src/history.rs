@@ -1,5 +1,6 @@
 //! Ce que le Panneau affiche : l'Historique découpé en lignes (en-têtes de jour et
-//! Éléments), la sélection au clavier et la révélation des Éléments sensibles.
+//! Éléments, ou résultats d'une recherche), la sélection au clavier et la révélation
+//! des Éléments sensibles.
 
 use chrono::NaiveDate;
 use pasty_core::{DayBucket, Item, ItemId, group_by_day};
@@ -9,7 +10,9 @@ use pasty_core::{DayBucket, Item, ItemId, group_by_day};
 pub enum Row {
     /// En-tête d'un groupe de jour.
     Day(DayBucket),
-    /// L'Élément d'indice donné dans l'Historique.
+    /// En-tête des résultats d'une recherche, avec leur nombre.
+    Results(usize),
+    /// Le n-ième Élément affiché (sa place dans la liste, pas dans l'Historique).
     Item(usize),
 }
 
@@ -21,8 +24,9 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// `items` va du plus récent au plus ancien ; chaque jour reçoit son en-tête.
-    pub fn new(items: &[Item], today: NaiveDate) -> Rows {
+    /// L'Historique sans recherche : `items` va du plus récent au plus ancien et chaque
+    /// jour reçoit son en-tête.
+    pub fn by_day(items: &[Item], today: NaiveDate) -> Rows {
         let dates: Vec<NaiveDate> = items
             .iter()
             .map(|item| item.last_copied_at.local_date())
@@ -38,6 +42,24 @@ impl Rows {
         }
         Rows { rows, row_of_item }
     }
+
+    /// Les `len` résultats d'une recherche, du meilleur au moins bon : le classement
+    /// prime sur les jours, un seul en-tête les annonce. Aucun résultat, aucune ligne.
+    pub fn ranked(len: usize) -> Rows {
+        if len == 0 {
+            return Rows {
+                rows: Vec::new(),
+                row_of_item: Vec::new(),
+            };
+        }
+        let rows = std::iter::once(Row::Results(len))
+            .chain((0..len).map(Row::Item))
+            .collect();
+        Rows {
+            rows,
+            row_of_item: (1..=len).collect(),
+        }
+    }
 }
 
 /// Élément sélectionné parmi `len`, déplacé par ↑/↓ sans sortir de la liste.
@@ -52,6 +74,15 @@ impl Selection {
     pub fn new(len: usize) -> Selection {
         Selection {
             index: (len > 0).then_some(0),
+            len,
+        }
+    }
+
+    /// Garde la place `index` dans une liste de `len` Éléments, ou la dernière si la
+    /// liste a raccourci (après une suppression).
+    pub fn at(len: usize, index: usize) -> Selection {
+        Selection {
+            index: (len > 0).then(|| index.min(len - 1)),
             len,
         }
     }
@@ -266,7 +297,7 @@ mod tests {
     #[test]
     fn each_day_gets_a_header_before_its_items() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        let rows = Rows::new(&[item(14), item(14), item(10)], today);
+        let rows = Rows::by_day(&[item(14), item(14), item(10)], today);
         let earlier = DayBucket::Earlier(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
         assert_eq!(
             rows.rows,
@@ -284,7 +315,15 @@ mod tests {
     #[test]
     fn an_empty_history_has_no_rows() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        assert_eq!(Rows::new(&[], today).rows, vec![]);
+        assert_eq!(Rows::by_day(&[], today).rows, vec![]);
+    }
+
+    #[test]
+    fn search_results_get_one_header_and_keep_their_rank() {
+        let rows = Rows::ranked(2);
+        assert_eq!(rows.rows, vec![Row::Results(2), Row::Item(0), Row::Item(1)]);
+        assert_eq!(rows.row_of_item, vec![1, 2]);
+        assert_eq!(Rows::ranked(0).rows, vec![]);
     }
 
     #[test]
@@ -303,6 +342,13 @@ mod tests {
         assert_eq!(selection.index(), Some(1));
         selection.select(0);
         assert_eq!(selection.index(), Some(0));
+    }
+
+    #[test]
+    fn a_kept_selection_stays_in_bounds() {
+        assert_eq!(Selection::at(3, 1).index(), Some(1));
+        assert_eq!(Selection::at(2, 2).index(), Some(1));
+        assert_eq!(Selection::at(0, 0).index(), None);
     }
 
     #[test]

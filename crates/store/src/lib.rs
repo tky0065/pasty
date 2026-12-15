@@ -1589,6 +1589,25 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_item_removes_it_and_its_binaries_even_when_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let kept = capture(&mut store, "gardé", 2);
+        let doomed = capture(&mut store, "à supprimer", 1);
+        pin(&store, doomed);
+        let doomed_file = store.attach_binary(doomed, &[0; 8]).unwrap();
+        let kept_file = store.attach_binary(kept, &[1; 8]).unwrap();
+
+        assert!(store.delete_item(doomed).unwrap());
+        assert_eq!(texts(&store), ["gardé"]);
+        assert!(!doomed_file.exists());
+        assert!(kept_file.exists());
+        assert_eq!(binary_rows(&store), 1);
+        // Déjà supprimé : rien à faire, sans erreur.
+        assert!(!store.delete_item(doomed).unwrap());
+    }
+
+    #[test]
     fn a_binary_file_already_gone_does_not_block_deletion() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();

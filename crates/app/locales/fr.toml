@@ -1,7 +1,6 @@
 "menu.open" = "Ouvrir pasty"
 "menu.quit" = "Quitter"
 
-"panel.title" = "Historique"
 "panel.empty" = "Rien de copié pour l'instant"
 "panel.empty_hint" = "Copiez du texte, une image ou un fichier dans n'importe quelle app : il apparaîtra ici, prêt à être retrouvé."
 "panel.blank" = "Espaces seulement"
@@ -14,6 +13,12 @@
 "panel.more_files" = "et {n} autres"
 "panel.more_files_one" = "et 1 autre"
 "panel.files_more" = "{name} et {n} autres"
+
+"search.placeholder" = "Rechercher dans l'Historique"
+"search.result" = "{n} résultat"
+"search.results" = "{n} résultats"
+"search.none" = "Aucun résultat"
+"search.none_hint" = "Aucun Élément ne contient ces lettres dans cet ordre. Essayez moins de lettres ou un autre mot."
 
 "preview.app" = "Copié depuis"
 "preview.copied" = "Dernière copie"
@@ -31,6 +36,8 @@
 "help.paste" = "Coller"
 "help.plain" = "Sans mise en forme"
 "help.copy" = "Copier"
+"help.paste_nth" = "Coller par rang"
+"help.delete" = "Supprimer"
 "help.enlarge" = "Agrandir"
 "help.shrink" = "Réduire"
 "key.space" = "espace"

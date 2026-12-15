@@ -157,7 +157,7 @@ Neutres froids (le bleu domine toujours le rouge) et un unique surligneur chaud.
 
 ## Layout
 
-Fenêtre de 720 x 460, sur une grille de 4 pt. De haut en bas : bande du haut de 44 pt (réservée à la recherche et aux Filtres), corps, barre d'aide de 28 pt. Le corps se divise en liste de 300 pt (filet de 1 px à droite) et aperçu flexible.
+Fenêtre de 720 x 460, sur une grille de 4 pt. De haut en bas : bande du haut de 44 pt (champ de recherche, les Filtres viendront à côté), corps, barre d'aide de 28 pt. Le corps se divise en liste de 300 pt (filet de 1 px à droite) et aperçu flexible.
 
 - **Liste :** lignes de 32 pt, marge latérale de 8 pt autour de chaque ligne, rembourrage interne de 8 pt, icône de 16 pt, écart de 8 pt entre icône et texte, 8 pt de marge en bas.
 - **En-tête de jour :** 16 pt de rembourrage à gauche et en haut, 4 pt en bas. À partir du deuxième groupe, 8 pt d'espace puis un filet de 1 px ouvre le jour.
@@ -221,7 +221,7 @@ Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection
 Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte défilable en 13/20 (les 20 000 premiers caractères, comme l'aperçu). Un Élément sensible y reste masqué comme dans l'aperçu. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
 
 ### Barre d'aide
-28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `⇧⏎ Sans mise en forme` (seulement pour un texte enrichi affiché), `↑ ↓ Parcourir` et `espace Agrandir` (absents si l'historique est vide), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `⇧⏎ Sans mise en forme` (seulement pour un texte enrichi affiché), `↑ ↓ Parcourir`, `⌘1…9 Coller par rang` et `⌘⌫ Supprimer` (absents sans résultat), `espace Agrandir` (absent sans résultat ou quand le champ contient du texte, Espace y tapant alors une espace), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
 
 ### Curseur de défilement
 4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
@@ -253,13 +253,14 @@ Centrés dans la zone d'aperçu, plein cadre sans liste : titre 13 pt semi-gras,
 - **Don't** colorer un état (erreur, avertissement, filtre actif) avec le surligneur ; un nouvel état se distingue par le fond `hover`/`key`, la graisse ou le texte.
 - **Don't** introduire une deuxième police, une taille hors de l'échelle, ni de chiffres décoratifs.
 
+### Recherche
+Champ dans la bande du haut, focalisé à l'ouverture : fond `key`, rayon 6, 13 pt, curseur d'un point en encre ; le focus se lit par un filet `ink-muted` d'un point, jamais par le surligneur. Pendant une recherche, la liste perd ses jours pour un seul en-tête « N résultats », classés par pertinence ; les correspondances sont en semi-gras dans les lignes, en semi-gras sur fond `key` dans l'aperçu (le surligneur reste à la sélection). Sans résultat : « Aucun résultat » centré, comme les états vides. L'aperçu agrandi remplace le champ par le libellé de l'Élément, puis le rend au retour.
+
 ### Surfaces à venir
-- **Champ de recherche (bande du haut, 44 pt) :** fond `key` ou `paper-list`, rayon 6, 13 pt, marges de 16 pt ; le focus se lit par un filet `ink-muted` d'un point, jamais par le surligneur. Remplace le titre « Historique », qui n'est qu'un repère de place.
 - **Pastilles de Filtre :** même rayon et même fond que les keycaps étendus à 4 pt de hauteur ; actif = encre pleine sur `key` en semi-gras, jamais de surligneur.
 - **Menu d'actions :** liste sur `paper-list`, lignes de 32 pt identiques à celles du Panneau ; seule la ligne qui sera exécutée prend le surligneur. Raccourcis à droite, en keycaps.
 - **Réglages :** mêmes couches de papier, libellés 13 pt, aide en 12 pt atténué, séparateurs en filets, pas de cartes.
 
 ### Écarts connus (non canonisés)
-- Le titre « Historique » de la bande du haut occupe provisoirement la place du champ de recherche.
 - Les faits n'activent pas de chiffres tabulaires malgré le contrat ; à corriger dans le build, non à inscrire comme règle.
 - Aucun état de focus clavier visible (la sélection par ↑/↓ le remplace) ni de transitions ; à décider à l'arrivée des champs.

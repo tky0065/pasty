@@ -7,6 +7,7 @@ pub mod kind;
 pub mod language;
 pub mod retention;
 pub mod rich;
+pub mod search;
 pub mod size;
 
 pub use content::{
@@ -26,4 +27,5 @@ pub use retention::{
     Exemption, RetentionCandidate, RetentionPeriod, RetentionPolicy, SENSITIVE_MAX_AGE_MS,
     items_to_delete,
 };
+pub use search::{Index, Query};
 pub use size::{SizeUnit, human_size};
