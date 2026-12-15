@@ -413,7 +413,7 @@ impl Panel {
             }
             ItemKind::File => {
                 let first = *item.file_paths().first()?;
-                Some(self.file_icon_view(first, ICON_SIZE, theme))
+                Some(self.file_icon_view(first, THUMBNAIL_SIZE, theme))
             }
         }
     }
