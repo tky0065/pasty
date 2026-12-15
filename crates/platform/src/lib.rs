@@ -1,7 +1,9 @@
-//! Intégration macOS de pasty : icône de barre des menus, raccourci global,
+//! Intégration macOS de pasty : icône et menu de barre des menus, dialogues de
+//! confirmation, raccourci global,
 //! presse-papiers (texte, images, fichiers), collage simulé et lancement à l'ouverture de session.
 
 pub mod clipboard;
+pub mod confirm;
 pub mod focus;
 pub mod hotkey;
 pub mod login_item;
@@ -9,6 +11,7 @@ pub mod menu_bar;
 pub mod paste;
 
 pub use clipboard::{Clip, ClipboardWatcher, Copied, CopiedImage, FrontApp, file_icon_tiff};
+pub use confirm::{Confirmation, confirm};
 pub use focus::PreviousApp;
 pub use hotkey::{GlobalShortcut, Key, Modifiers, Shortcut};
 pub use login_item::{launch_at_login, set_launch_at_login};
@@ -22,6 +25,10 @@ pub use paste::{
 pub enum PlatformEvent {
     /// Afficher le Panneau s'il est fermé, le fermer s'il est ouvert.
     TogglePanel,
+    /// Mettre en pause la Capture, ou la reprendre.
+    ToggleCapturePause,
+    /// Effacer l'Historique, après confirmation.
+    ClearHistory,
     /// Quitter pasty.
     Quit,
 }

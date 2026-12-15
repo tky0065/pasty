@@ -61,12 +61,18 @@ mod tests {
 
     #[test]
     fn french_catalog_translates() {
-        assert_eq!(Catalog::load(Language::Fr).t("menu.quit"), "Quitter");
+        let fr = Catalog::load(Language::Fr);
+        assert_eq!(fr.t("menu.quit"), "Quitter pasty");
+        assert_eq!(fr.t("menu.resume"), "Reprendre la capture");
+        assert_eq!(fr.t("clear.title"), "Effacer l'historique\u{a0}?");
     }
 
     #[test]
     fn english_catalog_translates() {
-        assert_eq!(Catalog::load(Language::En).t("menu.open"), "Open pasty");
+        let en = Catalog::load(Language::En);
+        assert_eq!(en.t("menu.open"), "Open pasty");
+        assert_eq!(en.t("menu.pause"), "Pause Capture");
+        assert_eq!(en.t("clear.cancel"), "Cancel");
     }
 
     #[test]

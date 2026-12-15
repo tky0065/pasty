@@ -5,6 +5,7 @@ use std::fmt;
 use anyhow::{Context, Result, anyhow};
 use futures::channel::mpsc::UnboundedSender;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use tray_icon::menu::accelerator::Accelerator;
 
 use crate::PlatformEvent;
 
@@ -84,8 +85,9 @@ impl Shortcut {
 }
 
 impl Shortcut {
-    /// Convertit le raccourci au format de `global-hotkey`.
-    pub fn to_hotkey(self) -> Result<HotKey> {
+    /// Le raccourci au format texte commun à `global-hotkey` et `muda`
+    /// (`shift+super+KeyV`).
+    fn spec(self) -> String {
         let m = self.modifiers;
         let mut parts: Vec<String> = [
             (m.ctrl, "control"),
@@ -103,10 +105,19 @@ impl Shortcut {
         } else {
             format!("Key{c}")
         });
-        parts
-            .join("+")
+        parts.join("+")
+    }
+
+    /// Convertit le raccourci au format de `global-hotkey`.
+    pub fn to_hotkey(self) -> Result<HotKey> {
+        self.spec()
             .parse::<HotKey>()
             .map_err(|e| anyhow!("raccourci {self} invalide : {e}"))
+    }
+
+    /// Le raccourci affiché à droite d'un choix de menu (`⇧⌘V`).
+    pub fn to_menu_accelerator(self) -> Option<Accelerator> {
+        self.spec().parse().ok()
     }
 }
 
@@ -198,5 +209,12 @@ mod tests {
     fn shortcut_round_trips_through_its_text_form() {
         let s = Shortcut::parse("ctrl+alt+p").unwrap();
         assert_eq!(Shortcut::parse(&s.to_string()), Some(s));
+    }
+
+    #[test]
+    fn default_shortcut_is_shown_in_the_menu_as_shift_cmd_v() {
+        use tray_icon::menu::accelerator::{Code, Modifiers as M};
+        let expected = Accelerator::new(M::META | M::SHIFT, Code::KeyV);
+        assert_eq!(Shortcut::DEFAULT.to_menu_accelerator(), Some(expected));
     }
 }
