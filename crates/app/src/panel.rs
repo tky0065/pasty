@@ -119,6 +119,10 @@ const PANEL_SIZE: (f32, f32) = (720., 460.);
 /// Variable d'environnement qui préremplit la recherche à l'ouverture (captures et
 /// essais manuels sans simuler de frappes).
 const SEARCH_VAR: &str = "PASTY_SEARCH";
+/// Build de développement : Filtre choisi (`links`, `pinned`…) et Menu d'actions ouvert à
+/// l'ouverture, pour les captures d'écran sans simuler de frappe.
+const FILTER_VAR: &str = "PASTY_FILTER";
+const ACTIONS_VAR: &str = "PASTY_ACTIONS";
 
 /// Contexte des raccourcis clavier propres au Panneau.
 const KEY_CONTEXT: &str = "Panel";
@@ -344,7 +348,7 @@ impl Panel {
         // défilement de la liste.
         let panel = cx.entity_id();
         list.set_scroll_handler(move |_, _, cx| cx.notify(panel));
-        Panel {
+        let mut panel = Panel {
             search,
             focus: cx.focus_handle(),
             catalog,
@@ -373,6 +377,23 @@ impl Panel {
             rows,
             list,
             _subscriptions: [activation, appearance, searching],
+        };
+        if cfg!(debug_assertions) {
+            panel.apply_debug_state(window, cx);
+        }
+        panel
+    }
+
+    /// `PASTY_FILTER` et `PASTY_ACTIONS` (build de développement seulement).
+    fn apply_debug_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = std::env::var(FILTER_VAR)
+            .ok()
+            .and_then(|key| Filter::ALL.into_iter().find(|filter| filter.key() == key))
+        {
+            self.set_filter(filter, window, cx);
+        }
+        if std::env::var_os(ACTIONS_VAR).is_some() {
+            self.toggle_actions(&ToggleActions, window, cx);
         }
     }
 
@@ -1394,7 +1415,8 @@ impl Panel {
         div()
             .flex_none()
             .h(px(FILTER_HEIGHT))
-            .px(px(12.))
+            // Le bord des pastilles s'aligne sur celui du champ, leur texte sur le sien.
+            .px(px(16.))
             .pb(px(4.))
             .flex()
             .items_center()
@@ -1429,7 +1451,6 @@ impl Panel {
             .child(
                 div()
                     .ml_auto()
-                    .pr(px(4.))
                     .flex()
                     .items_center()
                     .gap(px(4.))

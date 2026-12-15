@@ -48,6 +48,9 @@ const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 /// Intervalle entre deux passages de la Rétention, après celui du lancement.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
+/// Variable d'environnement qui ouvre le Panneau au lancement (build de développement).
+const OPEN_PANEL_VAR: &str = "PASTY_OPEN_PANEL";
+
 /// Variable d'environnement qui affiche le temps d'ouverture du Panneau.
 const TIMING_VAR: &str = "PASTY_TIMING";
 
@@ -380,6 +383,11 @@ fn main() {
                     None
                 }
             };
+            // Build de développement : `PASTY_OPEN_PANEL` ouvre le Panneau au lancement, pour
+            // les captures d'écran sans simuler de frappe.
+            if cfg!(debug_assertions) && std::env::var_os(OPEN_PANEL_VAR).is_some() {
+                events_tx.unbounded_send(PlatformEvent::TogglePanel).ok();
+            }
             // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
             let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
                 Ok(shortcut) => Some(shortcut),
