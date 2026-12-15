@@ -106,7 +106,12 @@ impl History {
             bundle_id: app.bundle_id.clone(),
             name: app.name.clone(),
         });
-        if let Err(error) = store.capture_text(&copied.text, app.as_ref(), Timestamp::now()) {
+        if let Err(error) = store.capture_text_marked(
+            &copied.text,
+            app.as_ref(),
+            copied.sensitive,
+            Timestamp::now(),
+        ) {
             eprintln!("pasty : Capture impossible : {error:#}");
             return;
         }
@@ -130,14 +135,15 @@ impl History {
         }
     }
 
-    /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet,
-    /// et compte l'Utilisation. Ce changement du presse-papiers n'est pas recapturé.
+    /// Remet l'Élément `id` dans le presse-papiers pour le coller, avec son texte complet
+    /// (marqué confidentiel s'il est sensible), et compte l'Utilisation. Ce changement
+    /// du presse-papiers n'est pas recapturé.
     fn copy_for_paste(&mut self, id: ItemId) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        let text = match store.use_for_paste(id, Timestamp::now()) {
-            Ok(Some(text)) => text,
+        let pasted = match store.use_for_paste(id, Timestamp::now()) {
+            Ok(Some(pasted)) => pasted,
             Ok(None) => {
                 eprintln!("pasty : Élément introuvable, rien à coller");
                 return false;
@@ -147,7 +153,7 @@ impl History {
                 return false;
             }
         };
-        let written = self.watcher.write_text(&text);
+        let written = self.watcher.write_text(&pasted.text, pasted.sensitive);
         if !written {
             eprintln!("pasty : presse-papiers refusé, rien à coller");
         }

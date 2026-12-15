@@ -1,8 +1,9 @@
 //! Ce que le Panneau affiche : l'Historique découpé en lignes (en-têtes de jour et
-//! Éléments, ou résultats d'une recherche) et la sélection au clavier.
+//! Éléments, ou résultats d'une recherche), la sélection au clavier et la révélation
+//! des Éléments sensibles.
 
 use chrono::NaiveDate;
-use pasty_core::{DayBucket, Item, group_by_day};
+use pasty_core::{DayBucket, Item, ItemId, group_by_day};
 
 /// Une ligne de la liste du Panneau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,79 @@ impl Selection {
     }
 }
 
+/// Quels Éléments sensibles montrer en clair. Un Élément sensible est masqué, sauf
+/// pendant qu'on survole sa ligne, qu'on survole l'aperçu où il est affiché, ou qu'on
+/// maintient ⌥ alors qu'il est sélectionné. Chaque révélation vise un Élément précis :
+/// dès qu'on le quitte (souris sortie, ⌥ relâché, sélection déplacée), il est à
+/// nouveau masqué, et l'Élément suivant ne se montre pas à sa place.
+///
+/// Le survol ne compte qu'après un vrai mouvement de souris : à l'ouverture du
+/// Panneau, le pointeur peut déjà reposer sur l'aperçu, et le secret ne doit pas
+/// s'afficher sans geste de l'utilisateur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reveal {
+    row: Option<ItemId>,
+    preview: Option<ItemId>,
+    key: Option<ItemId>,
+    moved: bool,
+}
+
+impl Reveal {
+    /// La souris a bougé dans le Panneau. Renvoie vrai la première fois, quand le
+    /// survol commence à compter.
+    pub fn mouse_moved(&mut self) -> bool {
+        !std::mem::replace(&mut self.moved, true)
+    }
+
+    /// La souris entre sur la ligne de `id` (`hovered`) ou en sort.
+    pub fn hover_row(&mut self, id: ItemId, hovered: bool) {
+        hover(&mut self.row, id, hovered);
+    }
+
+    /// La souris entre sur l'aperçu, qui montre `id`, ou en sort.
+    pub fn hover_preview(&mut self, id: ItemId, hovered: bool) {
+        hover(&mut self.preview, id, hovered);
+    }
+
+    /// ⌥ est enfoncé (`held`) ou relâché ; `selected` est l'Élément sélectionné.
+    pub fn hold_key(&mut self, held: bool, selected: Option<ItemId>) {
+        self.key = selected.filter(|_| held);
+    }
+
+    /// La sélection passe à `selected` : ce qui était révélé par l'aperçu ou par ⌥
+    /// visait l'ancien Élément et ne vaut plus.
+    pub fn select(&mut self, selected: Option<ItemId>) {
+        if self.preview != selected {
+            self.preview = None;
+        }
+        if self.key != selected {
+            self.key = None;
+        }
+    }
+
+    /// Vrai si la ligne de `item` montre son contenu.
+    pub fn row_shows(self, item: &Item) -> bool {
+        !item.sensitive || self.hovering(self.row, item) || self.key == Some(item.id)
+    }
+
+    /// Vrai si l'aperçu de `item` montre son contenu.
+    pub fn preview_shows(self, item: &Item) -> bool {
+        self.row_shows(item) || self.hovering(self.preview, item)
+    }
+
+    fn hovering(self, slot: Option<ItemId>, item: &Item) -> bool {
+        self.moved && slot == Some(item.id)
+    }
+}
+
+fn hover(slot: &mut Option<ItemId>, id: ItemId, hovered: bool) {
+    if hovered {
+        *slot = Some(id);
+    } else if *slot == Some(id) {
+        *slot = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +201,94 @@ mod tests {
             first_copied_at: at,
             last_copied_at: at,
             uses: 1,
+            sensitive: false,
         }
+    }
+
+    fn secret(id: i64) -> Item {
+        Item {
+            id: ItemId(id),
+            sensitive: true,
+            ..item(14)
+        }
+    }
+
+    #[test]
+    fn ordinary_items_always_show() {
+        let reveal = Reveal::default();
+        assert!(reveal.row_shows(&item(14)));
+        assert!(reveal.preview_shows(&item(14)));
+    }
+
+    #[test]
+    fn hover_counts_only_after_the_mouse_moves() {
+        // Pointeur déjà sur l'aperçu et la première ligne à l'ouverture du Panneau.
+        let a = secret(1);
+        let mut reveal = Reveal::default();
+        reveal.hover_row(a.id, true);
+        reveal.hover_preview(a.id, true);
+        assert!(!reveal.row_shows(&a));
+        assert!(!reveal.preview_shows(&a));
+        assert!(reveal.mouse_moved());
+        assert!(!reveal.mouse_moved());
+        assert!(reveal.row_shows(&a));
+        assert!(reveal.preview_shows(&a));
+    }
+
+    #[test]
+    fn a_sensitive_item_shows_only_while_hovered() {
+        let (a, b) = (secret(1), secret(2));
+        let mut reveal = Reveal::default();
+        reveal.mouse_moved();
+        assert!(!reveal.row_shows(&a));
+        assert!(!reveal.preview_shows(&a));
+        reveal.hover_row(a.id, true);
+        assert!(reveal.row_shows(&a));
+        assert!(reveal.preview_shows(&a));
+        assert!(!reveal.row_shows(&b));
+        // Passer de a à b : l'entrée sur b peut arriver avant la sortie de a.
+        reveal.hover_row(b.id, true);
+        reveal.hover_row(a.id, false);
+        assert!(!reveal.row_shows(&a));
+        assert!(reveal.row_shows(&b));
+        reveal.hover_row(b.id, false);
+        assert!(!reveal.row_shows(&b));
+    }
+
+    #[test]
+    fn hovering_the_preview_shows_only_the_preview_of_that_item() {
+        let (a, b) = (secret(1), secret(2));
+        let mut reveal = Reveal::default();
+        reveal.mouse_moved();
+        reveal.hover_preview(a.id, true);
+        assert!(reveal.preview_shows(&a));
+        assert!(!reveal.row_shows(&a));
+        // ↓ pendant que la souris reste sur l'aperçu : b reste masqué.
+        reveal.select(Some(b.id));
+        assert!(!reveal.preview_shows(&b));
+        assert!(!reveal.preview_shows(&a));
+        reveal.hover_preview(b.id, true);
+        reveal.hover_preview(b.id, false);
+        assert!(!reveal.preview_shows(&b));
+    }
+
+    #[test]
+    fn holding_option_shows_the_selected_item_until_released_or_left() {
+        let (a, b) = (secret(1), secret(2));
+        let mut reveal = Reveal::default();
+        reveal.hold_key(true, Some(a.id));
+        assert!(reveal.row_shows(&a));
+        assert!(reveal.preview_shows(&a));
+        assert!(!reveal.row_shows(&b));
+        reveal.hold_key(false, Some(a.id));
+        assert!(!reveal.preview_shows(&a));
+        reveal.hold_key(true, Some(a.id));
+        reveal.select(Some(b.id));
+        assert!(!reveal.preview_shows(&a));
+        assert!(!reveal.preview_shows(&b));
+        reveal.select(Some(b.id));
+        reveal.hold_key(true, None);
+        assert!(!reveal.preview_shows(&b));
     }
 
     #[test]

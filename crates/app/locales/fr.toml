@@ -17,9 +17,11 @@
 "preview.app" = "Copié depuis"
 "preview.copied" = "Dernière copie"
 "preview.size" = "Taille"
+"preview.sensitive_hint" = "Élément sensible : survolez-le ou maintenez ⌥ pour l'afficher."
 "preview.uses" = "Utilisations"
 
 "help.navigate" = "Parcourir"
+"help.reveal" = "Afficher"
 "help.close" = "Fermer"
 "help.paste" = "Coller"
 "help.copy" = "Copier"
