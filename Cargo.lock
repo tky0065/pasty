@@ -3799,6 +3799,7 @@ name = "pasty-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
 ]
 
 [[package]]

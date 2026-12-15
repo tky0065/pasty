@@ -183,6 +183,9 @@ Icône d'App, résumé sur une ligne tronquée (13 pt), 32 pt de haut.
 - **Survol :** fond `hover`.
 - **Sélectionnée :** fond `marker`, texte `marker-ink`, sans survol.
 - **Contenu :** espaces et retours à la ligne réduits à un espace ; un Élément fait seulement d'espaces affiche « Espaces seulement » (`panel.blank`).
+- **Image :** après l'icône d'App, vignette de 20 pt recadrée (rayon 4, fond `key` tant qu'elle charge ou si elle manque), puis « Image 2400 × 1600 ».
+- **Élément sensible masqué :** ni vignette ni icône de fichier, seulement le masque.
+- **Fichiers :** après l'icône d'App, icône Finder du premier fichier à 20 pt, puis son nom (« rapport.pdf et 2 autres »). Vignette et icône occupent la même place : les libellés s'alignent.
 
 ### Élément sensible masqué
 Un Élément sensible (mot de passe, code à usage unique : ADR 0004) se lit « •••••••• », huit puces quelle que soit la longueur du secret.
@@ -200,8 +203,16 @@ Icône de l'App source à 16 pt. Absente : pastille de 16 pt, fond `key`, initia
 ### Aperçu et faits
 Contenu en 13/20, défilable, remonte en haut à chaque changement de sélection. Les faits sont des paires libellé (encre atténuée, 112 pt) / valeur (encre pleine, 12 pt) : Copié depuis, Dernière copie, Taille, Utilisations. Les valeurs numériques sont des chiffres tabulaires dans l'intention du contrat ; le build ne les force pas (voir plus bas).
 
+### Aperçu d'image et de fichiers
+- **Image :** l'image entière, réduite pour tenir dans la zone de contenu (jamais agrandie au-delà de sa taille réelle), centrée et cernée d'un filet de 1 px `rule`. Fait supplémentaire « Dimensions » ; « Taille » est celle de l'image.
+- **Un fichier :** centré, icône Finder de 64 pt, nom en 13 semi-gras, dossier en 12 atténué tronqué ; s'il n'existe plus, « Introuvable sur ce Mac » en 12 atténué. « Taille » est celle du fichier sur le disque (absente s'il n'existe plus).
+- **Plusieurs fichiers :** liste défilable de lignes de 32 pt (icône 16 pt, nom 13 pt, encre atténuée pour un fichier absent), arrêtée à 200 par « et N autres ».
+
+### Aperçu agrandi
+Espace sur l'Élément sélectionné : le corps du Panneau devient un seul aperçu sur papier d'aperçu, marges de 16 pt ; la bande du haut prend le libellé de l'Élément. Image ajustée au corps entier (même filet, jamais agrandie), fichier unique avec icône de 128 pt, texte défilable en 13/20 (les 20 000 premiers caractères, comme l'aperçu). Un Élément sensible y reste masqué comme dans l'aperçu. ↑/↓ changent d'Élément, ⏎ colle, Espace ou Échap réduisent. Ni surligneur, ni ombre, ni animation.
+
 ### Barre d'aide
-28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité) et `↑ ↓ Parcourir` (absents si l'historique est vide), `esc Fermer`. 16 pt entre les indices.
+28 pt, fond du cadre, filet au-dessus. Chaque indice est un keycap (fond `key`, 4 pt de rembourrage horizontal, rayon 4, encre pleine) suivi de son libellé atténué : `⏎ Coller` (`⏎ Copier` sans la permission Accessibilité), `↑ ↓ Parcourir` et `espace Agrandir` (absents si l'historique est vide), `esc Fermer`. Pendant l'aperçu agrandi, `espace esc Réduire` remplace les deux derniers. 16 pt entre les indices.
 
 ### Curseur de défilement
 4 pt de large, `thumb`, rayon 2, à 2 pt du bord droit de la liste, marge de 4 pt en haut et en bas, hauteur minimale 24 pt. Absent quand tout tient. Aucun curseur dans l'aperçu.
