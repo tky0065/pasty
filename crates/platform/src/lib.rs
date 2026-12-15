@@ -3,6 +3,7 @@
 //! presse-papiers (texte, images, fichiers), collage simulé, lecture du texte des images
 //! (OCR local) et lancement à l'ouverture de session.
 
+pub mod appearance;
 pub mod clipboard;
 pub mod confirm;
 pub mod focus;
@@ -12,6 +13,7 @@ pub mod menu_bar;
 pub mod ocr;
 pub mod paste;
 
+pub use appearance::force_appearance;
 pub use clipboard::{Clip, ClipboardWatcher, Copied, CopiedImage, FrontApp, file_icon_tiff};
 pub use confirm::{Confirmation, confirm};
 pub use focus::PreviousApp;
@@ -32,6 +34,8 @@ pub enum PlatformEvent {
     ToggleCapturePause,
     /// Effacer l'Historique, après confirmation.
     ClearHistory,
+    /// Ouvrir les Réglages (ou les ramener au premier plan).
+    OpenSettings,
     /// Quitter pasty.
     Quit,
 }

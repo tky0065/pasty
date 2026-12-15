@@ -149,6 +149,11 @@ pub fn with_collection_name(key: &str, name: &str, catalog: &Catalog) -> String 
     fill(catalog.t(key), &[("name", name.to_owned())])
 }
 
+/// Le libellé `key` où chaque `{nom}` devient sa valeur.
+pub fn filled(key: &str, values: &[(&str, String)], catalog: &Catalog) -> String {
+    fill(catalog.t(key), values)
+}
+
 /// Remplace chaque `{nom}` du modèle par sa valeur.
 fn fill(template: &str, values: &[(&str, String)]) -> String {
     values

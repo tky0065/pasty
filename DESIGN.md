@@ -235,7 +235,7 @@ Fenêtre native titrée de 480 pt, papier d'aperçu, marges de 24 pt, sections s
 ### Barre des menus
 Surfaces système, sans couleur du cahier : l'icône est une image « template » que macOS teint en clair et en sombre.
 - **Icône :** presse-papiers au trait (planchette au contour arrondi, pince pleine), 18 pt. **En pause :** deux barres de pause pleines dans la planchette, contour inchangé, info-bulle « pasty : capture en pause ». Jamais de grisé ni de couleur.
-- **Menu :** natif, groupes séparés par les filets système : « Ouvrir pasty » (⇧⌘V) ; « Mettre en pause la capture » (« Reprendre la capture » en pause) et « Effacer l'historique… » ; « Réglages… » (⌘,) ; « Quitter pasty » (⌘Q). Les points de suspension marquent les choix qui demandent une suite.
+- **Menu :** natif, groupes séparés par les filets système : « Ouvrir pasty » (le raccourci global en vigueur, ⇧⌘V par défaut ; rien s'il n'a pas pu s'enregistrer) ; « Mettre en pause la capture » (« Reprendre la capture » en pause) et « Effacer l'historique… » ; « Réglages… » (⌘,) ; « Quitter pasty » (⌘Q). Les points de suspension marquent les choix qui demandent une suite.
 - **Confirmation d'effacement :** `NSAlert` natif, style avertissement, au premier plan. Titre « Effacer l'historique ? », texte qui dit que tout part de ce Mac sauf les Épingles et les Collections. « Annuler », à droite, répond à Échap ; « Effacer » est destructif (rouge système). Aucun bouton ne répond à ⏎ : une frappe distraite n'efface rien. À la fermeture, le focus revient à l'app d'avant.
 
 ### États vides
@@ -273,8 +273,15 @@ Sans recherche, les Épingles ouvrent la liste sous l'en-tête « Épingles » (
 
 **Sélecteur de Collection :** « Ajouter à la collection… » remplace les actions dans la même boîte (pas de sous-menu en cascade, qui sortirait du Panneau). En haut, un champ au style du champ de recherche (« Nom de la collection », focalisé) ; dessous, des lignes de 32 pt : les Collections dont le nom contient la frappe (6 au plus, coche dessinée atténuée sur celle où l'Élément est rangé), puis « Créer « nom » » avec un « + » dessiné si ce nom n'existe pas (à la casse près), puis « Retirer de « nom » » quand le champ est vide et l'Élément rangé. La Collection qui porte exactement le nom tapé est choisie d'emblée. ↑ ↓ et le survol choisissent, ⏎ et le clic exécutent, Échap revient aux actions, ⌘K ou un clic à côté referment. Sans Collection ni nom tapé : « Tapez un nom pour créer votre première collection. » en 12 pt atténué. Ranger un Élément ne le déplace pas dans la liste, sauf s'il sort du Filtre en cours (la sélection passe alors au voisin). L'aperçu ajoute le fait « Collection » à un Élément rangé.
 
-### Surfaces à venir
-- **Réglages :** mêmes couches de papier, libellés 13 pt, aide en 12 pt atténué, séparateurs en filets, pas de cartes.
+### Réglages
+Fenêtre native titrée « Réglages » de 560 x 640 pt, papier d'aperçu, contenu défilable ; ⌘, dans le Panneau ou « Réglages… » dans la barre des menus l'ouvrent (une seule fenêtre, ramenée au premier plan), ⌘W la ferme. Tout s'applique aussitôt, sans bouton « Enregistrer ».
+- **Sections :** Général, Historique, Collections ; 24 pt de marge latérale, 16 pt au-dessus et 20 pt sous chaque section, titre 13 semi-gras, un filet de 1 px ouvre chaque section après la première.
+- **Lignes :** libellé 13 pt dans une colonne de 160 pt, 12 pt d'écart, contrôle à droite ; aide 12/18 atténuée 4 pt sous le contrôle ; 16 pt entre les lignes.
+- **Contrôle segmenté** (Conservation, Taille maximale) : cadre filet `rule`, rayon 6, 24 pt de haut ; segments de 20 pt, 12 pt, rembourrage 8, rayon 4. Actif : fond `key`, encre pleine, semi-gras. Inactif : encre atténuée, survol `hover` et encre pleine. Jamais de surligneur.
+- **Raccourci :** champ de 28 pt (fond `key`, rayon 6, au moins 160 pt) qui montre le raccourci en symboles macOS (`⇧⌘V`) semi-gras ; au clic, « Tapez le raccourci… » en encre atténuée, cerné d'un filet `ink-muted` (comme le focus du champ de recherche), puis les modificateurs tenus. Échap ou la perte du focus annulent. Une combinaison refusée ou prise s'explique dans l'aide, sans couleur d'alerte. « Rétablir ⇧⌘V » en lien d'action à côté quand le raccourci n'est pas celui par défaut.
+- **Ouverture de session :** case à cocher de l'Accueil ; l'état affiché est celui de macOS.
+- **Effacer l'historique… :** bouton secondaire de l'Accueil, même confirmation que la barre des menus.
+- **Collections :** liste réglée (filet de 1 px entre les lignes de 32 pt), nom 13 pt tronqué, liens d'action « Renommer » et « Supprimer… » à droite (12 pt atténué, encre pleine et souligné au survol). Le renommage remplace la ligne par un champ au style du champ de recherche, puis les keycaps `⏎ Renommer` et `esc Annuler` en 11 pt ; un nom refusé s'explique devant eux. Supprimer passe par un `NSAlert` destructif qui dit que les Éléments restent dans l'Historique. Sans Collection, une phrase 12 pt atténuée dit comment en créer une.
 
 ### Écarts connus (non canonisés)
 - Les faits n'activent pas de chiffres tabulaires malgré le contrat ; à corriger dans le build, non à inscrire comme règle.

@@ -68,7 +68,8 @@ actions!(
         TogglePin,
         ToggleActions,
         NextFilter,
-        PreviousFilter
+        PreviousFilter,
+        OpenSettings
     ]
 );
 
@@ -107,6 +108,9 @@ pub type Collector = Rc<dyn Fn(ItemId, Option<CollectionId>) -> bool>;
 /// l'enregistrement a échoué.
 pub type CollectionCreator = Rc<dyn Fn(&str) -> Option<Collection>>;
 
+/// Ouvre les Réglages (⌘, dans le Panneau).
+pub type SettingsOpener = Rc<dyn Fn()>;
+
 /// Ce que le Panneau peut demander à l'Historique.
 #[derive(Clone)]
 pub struct HistoryAccess {
@@ -122,6 +126,8 @@ pub struct HistoryAccess {
     pub creator: CollectionCreator,
     /// Lit ses Représentations enrichies pour l'aperçu.
     pub reader: RepresentationsReader,
+    /// Ouvre les Réglages.
+    pub settings: SettingsOpener,
 }
 
 /// Attente maximale du retour de l'app précédente au premier plan avant ⌘V.
@@ -212,6 +218,7 @@ pub struct Panel {
     collector: Collector,
     creator: CollectionCreator,
     reader: RepresentationsReader,
+    settings: SettingsOpener,
     /// Aperçu mis en forme du dernier texte enrichi sélectionné, lu à la sélection
     /// plutôt qu'à l'ouverture du Panneau. `None` dedans : rien de lisible, le texte brut
     /// sert d'aperçu.
@@ -275,6 +282,7 @@ impl Panel {
             KeyBinding::new("cmd-k", ToggleActions, Some(KEY_CONTEXT)),
             KeyBinding::new("tab", NextFilter, Some(KEY_CONTEXT)),
             KeyBinding::new("shift-tab", PreviousFilter, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-,", OpenSettings, Some(KEY_CONTEXT)),
         ]);
         const DIGITS: [&str; 9] = [
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
@@ -326,6 +334,7 @@ impl Panel {
             collector,
             creator,
             reader,
+            settings,
         } = history;
         let placeholder = catalog.t("search.placeholder").to_owned();
         let search = cx.new(|cx| SearchField::new(placeholder, cx));
@@ -410,6 +419,7 @@ impl Panel {
             collector,
             creator,
             reader,
+            settings,
             rich: None,
             paste_allowed: accessibility_granted(),
             enlarged: false,
@@ -596,6 +606,13 @@ impl Panel {
         if let Some(&index) = self.selection.index().and_then(|at| self.visible.get(at)) {
             self.paste(index, format, window, cx);
         }
+    }
+
+    /// ⌘, ferme le Panneau et ouvre les Réglages, qui prennent le focus : il n'est pas
+    /// rendu à l'app d'avant.
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
+        (self.settings)();
     }
 
     /// ⌘K ouvre le Menu d'actions de l'Élément sélectionné, ou le referme.
@@ -2208,6 +2225,7 @@ impl Render for Panel {
             .on_action(cx.listener(Self::toggle_actions))
             .on_action(cx.listener(Self::next_filter))
             .on_action(cx.listener(Self::previous_filter))
+            .on_action(cx.listener(Self::open_settings))
             .image_cache(self.images.clone())
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
@@ -2293,7 +2311,7 @@ fn after_copy(restored: bool, granted: bool) -> AfterCopy {
 
 /// Rend la main quand aucune app n'est à réactiver : masque pasty, sauf si une autre de
 /// ses fenêtres (l'Accueil, une mention) est ouverte et doit rester visible.
-fn hide_unless_other_windows(closing: WindowId, cx: &mut App) {
+pub(crate) fn hide_unless_other_windows(closing: WindowId, cx: &mut App) {
     if !cx
         .windows()
         .iter()

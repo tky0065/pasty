@@ -45,24 +45,29 @@ impl MenuLabels {
 /// Icône de pasty dans la barre des menus ; disparaît quand elle est libérée.
 pub struct MenuBar {
     tray: TrayIcon,
+    open: MenuItem,
     capture_toggle: MenuItem,
     labels: MenuLabels,
 }
 
 impl MenuBar {
     /// Installe l'icône et son menu ; chaque choix devient un [`PlatformEvent`].
-    /// `shortcut` est affiché à droite de « Ouvrir pasty ».
+    /// `shortcut`, le raccourci global réellement enregistré, est affiché à droite de
+    /// « Ouvrir pasty » ; rien n'y figure s'il n'a pas pu l'être.
     pub fn install(
         labels: MenuLabels,
-        shortcut: Shortcut,
+        shortcut: Option<Shortcut>,
         events: UnboundedSender<PlatformEvent>,
     ) -> Result<MenuBar> {
         let key = |spec: &str| spec.parse::<Accelerator>().ok();
-        let open = MenuItem::new(&labels.open, true, shortcut.to_menu_accelerator());
+        let open = MenuItem::new(
+            &labels.open,
+            true,
+            shortcut.and_then(Shortcut::to_menu_accelerator),
+        );
         let capture_toggle = MenuItem::new(labels.capture_toggle(false), true, None);
         let clear = MenuItem::new(&labels.clear_history, true, None);
-        // Les Réglages arrivent avec #13.
-        let settings = MenuItem::new(&labels.settings, false, key("super+Comma"));
+        let settings = MenuItem::new(&labels.settings, true, key("super+Comma"));
         let quit = MenuItem::new(&labels.quit, true, key("super+KeyQ"));
         let menu = Menu::new();
         menu.append(&open)?;
@@ -86,6 +91,7 @@ impl MenuBar {
                 PlatformEvent::ToggleCapturePause,
             ),
             (clear.id().clone(), PlatformEvent::ClearHistory),
+            (settings.id().clone(), PlatformEvent::OpenSettings),
             (quit.id().clone(), PlatformEvent::Quit),
         ];
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -95,9 +101,20 @@ impl MenuBar {
         })));
         Ok(MenuBar {
             tray,
+            open,
             capture_toggle,
             labels,
         })
+    }
+
+    /// Affiche à droite de « Ouvrir pasty » le raccourci global en vigueur, ou aucun.
+    pub fn show_shortcut(&self, shortcut: Option<Shortcut>) {
+        if let Err(error) = self
+            .open
+            .set_accelerator(shortcut.and_then(Shortcut::to_menu_accelerator))
+        {
+            eprintln!("pasty : raccourci du menu inchangé : {error}");
+        }
     }
 
     /// Montre la Pause de capture : icône, info-bulle et libellé du choix.

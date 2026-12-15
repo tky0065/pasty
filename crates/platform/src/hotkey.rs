@@ -1,6 +1,12 @@
 //! Raccourci global qui ouvre le Panneau.
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use anyhow::{Context, Result, anyhow};
 use futures::channel::mpsc::UnboundedSender;
@@ -85,6 +91,26 @@ impl Shortcut {
 }
 
 impl Shortcut {
+    /// Le raccourci tel que macOS l'écrit dans les menus : modificateurs dans l'ordre
+    /// ⌃⌥⇧⌘, puis la touche en capitale (`⇧⌘V`).
+    pub fn symbols(self) -> String {
+        let m = self.modifiers;
+        let mut text: String = [(m.ctrl, '⌃'), (m.alt, '⌥'), (m.shift, '⇧'), (m.cmd, '⌘')]
+            .into_iter()
+            .filter_map(|(on, symbol)| on.then_some(symbol))
+            .collect();
+        text.push(self.key.0.to_ascii_uppercase());
+        text
+    }
+
+    /// Vrai si le raccourci peut servir de raccourci global sans gêner la frappe ni
+    /// les autres apps : il faut ⌘ ou ⌃, et ⌘ seul (⌘C, ⌘V…) appartient aux apps.
+    pub fn is_usable(self) -> bool {
+        let m = self.modifiers;
+        let cmd_only = m.cmd && !m.ctrl && !m.alt && !m.shift;
+        (m.cmd || m.ctrl) && !cmd_only
+    }
+
     /// Le raccourci au format texte commun à `global-hotkey` et `muda`
     /// (`shift+super+KeyV`).
     fn spec(self) -> String {
@@ -122,30 +148,96 @@ impl Shortcut {
 }
 
 /// Raccourci global enregistré auprès de macOS ; le désenregistre quand il est libéré.
+///
+/// Un seul gestionnaire pour toute la vie de l'app : le raccourci se change sans
+/// redémarrer ([`GlobalShortcut::change`]) et se suspend le temps d'en enregistrer un
+/// nouveau dans les Réglages.
 pub struct GlobalShortcut {
-    _manager: GlobalHotKeyManager,
+    manager: GlobalHotKeyManager,
+    /// Raccourci choisi et accepté par macOS ; `None` si aucun n'a pu l'être.
+    shortcut: Option<Shortcut>,
+    /// Vrai tant que `shortcut` est enregistré (faux pendant une suspension).
+    registered: bool,
+    /// Identifiant du raccourci auquel répond le gestionnaire d'événements.
+    active_id: Arc<AtomicU32>,
 }
 
 impl GlobalShortcut {
-    /// Enregistre `shortcut` et envoie [`PlatformEvent::TogglePanel`] à chaque appui.
-    ///
-    /// Échoue si le raccourci est déjà pris par une autre application.
-    pub fn register(
-        shortcut: Shortcut,
-        events: UnboundedSender<PlatformEvent>,
-    ) -> Result<GlobalShortcut> {
+    /// Prépare le raccourci global, qui enverra [`PlatformEvent::TogglePanel`] à chaque
+    /// appui, sans encore en enregistrer.
+    pub fn new(events: UnboundedSender<PlatformEvent>) -> Result<GlobalShortcut> {
         let manager = GlobalHotKeyManager::new().context("gestionnaire de raccourcis")?;
-        let hotkey = shortcut.to_hotkey()?;
-        manager
-            .register(hotkey)
-            .with_context(|| format!("enregistrement du raccourci {shortcut}"))?;
-        let id = hotkey.id();
+        let active_id = Arc::new(AtomicU32::new(0));
+        let id = active_id.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            if event.id == id && event.state == HotKeyState::Pressed {
+            if event.id == id.load(Ordering::Relaxed) && event.state == HotKeyState::Pressed {
                 let _ = events.unbounded_send(PlatformEvent::TogglePanel);
             }
         }));
-        Ok(GlobalShortcut { _manager: manager })
+        Ok(GlobalShortcut {
+            manager,
+            shortcut: None,
+            registered: false,
+            active_id,
+        })
+    }
+
+    /// Le raccourci en vigueur, `None` si aucun n'a pu être enregistré.
+    pub fn current(&self) -> Option<Shortcut> {
+        self.shortcut
+    }
+
+    /// Remplace le raccourci par `shortcut`. Échoue s'il est déjà pris par une autre
+    /// application : l'ancien reste alors en vigueur.
+    pub fn change(&mut self, shortcut: Shortcut) -> Result<()> {
+        self.suspend();
+        match self.register(shortcut) {
+            Ok(()) => {
+                self.shortcut = Some(shortcut);
+                self.registered = true;
+                Ok(())
+            }
+            Err(error) => {
+                if let Err(again) = self.resume() {
+                    eprintln!("pasty : ancien raccourci non rétabli : {again:#}");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Désenregistre le raccourci sans l'oublier, le temps que l'utilisateur en tape un
+    /// nouveau : sans cela, taper l'actuel ouvrirait le Panneau.
+    pub fn suspend(&mut self) {
+        if let (true, Some(shortcut)) = (self.registered, self.shortcut) {
+            if let Ok(hotkey) = shortcut.to_hotkey()
+                && let Err(error) = self.manager.unregister(hotkey)
+            {
+                eprintln!("pasty : raccourci {shortcut} non suspendu : {error}");
+            }
+            self.registered = false;
+        }
+    }
+
+    /// Rétablit le raccourci suspendu.
+    pub fn resume(&mut self) -> Result<()> {
+        match (self.registered, self.shortcut) {
+            (false, Some(shortcut)) => {
+                self.register(shortcut)?;
+                self.registered = true;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn register(&self, shortcut: Shortcut) -> Result<()> {
+        let hotkey = shortcut.to_hotkey()?;
+        self.manager
+            .register(hotkey)
+            .with_context(|| format!("enregistrement du raccourci {shortcut}"))?;
+        self.active_id.store(hotkey.id(), Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -216,5 +308,26 @@ mod tests {
         use tray_icon::menu::accelerator::{Code, Modifiers as M};
         let expected = Accelerator::new(M::META | M::SHIFT, Code::KeyV);
         assert_eq!(Shortcut::DEFAULT.to_menu_accelerator(), Some(expected));
+    }
+
+    #[test]
+    fn shortcuts_read_like_macos_menus() {
+        assert_eq!(Shortcut::DEFAULT.symbols(), "⇧⌘V");
+        assert_eq!(
+            Shortcut::parse("cmd+alt+ctrl+shift+1").unwrap().symbols(),
+            "⌃⌥⇧⌘1"
+        );
+    }
+
+    #[test]
+    fn a_global_shortcut_needs_command_or_control_and_more_than_command() {
+        let usable = |text: &str| Shortcut::parse(text).unwrap().is_usable();
+        assert!(usable("cmd+shift+v"));
+        assert!(usable("ctrl+v"));
+        assert!(usable("cmd+alt+v"));
+        assert!(!usable("cmd+v"));
+        assert!(!usable("alt+v"));
+        assert!(!usable("shift+v"));
+        assert!(!usable("alt+shift+v"));
     }
 }

@@ -6,6 +6,7 @@
 
 mod action_menu;
 mod assets;
+mod controls;
 mod data_dir;
 mod format;
 mod history;
@@ -13,6 +14,7 @@ mod i18n;
 mod notice;
 mod panel;
 mod search_field;
+mod settings;
 mod theme;
 mod welcome;
 
@@ -24,21 +26,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, channel::mpsc};
-use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat};
+use futures::{
+    StreamExt,
+    channel::mpsc::{self, UnboundedSender},
+};
+use gpui::{ActivationPolicy, App, AppContext, AsyncApp, Image, ImageFormat, WindowHandle};
 use pasty_core::{
-    AppSource, Collection, CollectionId, ItemId, PasteFormat, Representation, Thumbnail, Timestamp,
-    resolve_language, thumbnail,
+    AppSource, Collection, CollectionId, ItemId, PasteFormat, Representation, RetentionPolicy,
+    Thumbnail, Timestamp, resolve_language, thumbnail,
 };
 use pasty_platform::{
     Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
-    PlatformEvent, PreviousApp, Shortcut, confirm, recognize_text,
+    PlatformEvent, PreviousApp, Shortcut, confirm, force_appearance, recognize_text,
 };
-use pasty_store::{CopiedText, ImageToRead, NewImage, PasteContent, Pasted, Store};
+use pasty_store::{CopiedText, ImageToRead, NewImage, PasteContent, Pasted, Rename, Store};
 
 use crate::{
     i18n::Catalog,
     panel::{AppIcons, HistoryAccess, Panel, PanelContent, PanelWindow},
+    settings::{Settings, SettingsBackend},
     welcome::Welcome,
 };
 
@@ -56,6 +62,13 @@ const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Variable d'environnement qui ouvre le Panneau au lancement (build de développement).
 const OPEN_PANEL_VAR: &str = "PASTY_OPEN_PANEL";
+
+/// Variable d'environnement qui ouvre les Réglages au lancement (build de développement).
+const OPEN_SETTINGS_VAR: &str = "PASTY_OPEN_SETTINGS";
+
+/// Variable d'environnement qui impose `dark` ou `light` à pasty seul (build de
+/// développement), pour capturer les deux apparences sans toucher aux réglages du Mac.
+const APPEARANCE_VAR: &str = "PASTY_APPEARANCE";
 
 /// Variable d'environnement qui affiche le temps d'ouverture du Panneau.
 const TIMING_VAR: &str = "PASTY_TIMING";
@@ -133,6 +146,89 @@ impl History {
                 self.thumbnails_to_make = store.images_without_thumbnail().unwrap_or_default();
             }
             Err(error) => eprintln!("pasty : effacement de l'Historique impossible : {error:#}"),
+        }
+    }
+
+    /// Réglages de la Rétention ; `None` si l'Historique est indisponible.
+    fn retention_policy(&self) -> Option<RetentionPolicy> {
+        self.store
+            .as_ref()?
+            .retention_policy()
+            .inspect_err(|error| eprintln!("pasty : Rétention illisible : {error:#}"))
+            .ok()
+    }
+
+    /// Enregistre la Rétention choisie dans les Réglages et l'applique aussitôt.
+    fn set_retention_policy(&mut self, policy: RetentionPolicy) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        if let Err(error) = store.set_retention_policy(policy) {
+            eprintln!("pasty : Rétention non enregistrée : {error:#}");
+            return false;
+        }
+        self.apply_retention();
+        true
+    }
+
+    /// Taille totale de l'Historique, en octets.
+    fn total_size(&self) -> Option<u64> {
+        self.store
+            .as_ref()?
+            .total_size()
+            .inspect_err(|error| eprintln!("pasty : taille de l'Historique illisible : {error:#}"))
+            .ok()
+    }
+
+    /// Les Collections, dans l'ordre de leur création.
+    fn collections(&self) -> Vec<Collection> {
+        self.store
+            .as_ref()
+            .map(Store::collections)
+            .transpose()
+            .unwrap_or_else(|error| {
+                eprintln!("pasty : lecture des Collections impossible : {error:#}");
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    /// Renomme la Collection `id` (Réglages).
+    fn rename_collection(&mut self, id: CollectionId, name: &str) -> Option<Rename> {
+        self.store
+            .as_mut()?
+            .rename_collection(id, name)
+            .inspect_err(|error| eprintln!("pasty : Collection non renommée : {error:#}"))
+            .ok()
+    }
+
+    /// Supprime la Collection `id` ; ses Éléments restent dans l'Historique (Réglages).
+    fn delete_collection(&mut self, id: CollectionId) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        store
+            .delete_collection(id)
+            .inspect_err(|error| eprintln!("pasty : Collection non supprimée : {error:#}"))
+            .unwrap_or(false)
+    }
+
+    /// Le raccourci global choisi dans les Réglages, s'il y en a un de lisible.
+    fn saved_shortcut(&self) -> Option<Shortcut> {
+        let text = self.store.as_ref()?.shortcut().ok()??;
+        let shortcut = Shortcut::parse(&text);
+        if shortcut.is_none() {
+            eprintln!("pasty : raccourci enregistré illisible ({text}), ⇧⌘V à la place");
+        }
+        shortcut
+    }
+
+    /// Retient le raccourci global choisi dans les Réglages.
+    fn save_shortcut(&mut self, shortcut: Shortcut) {
+        if let Some(store) = self.store.as_mut()
+            && let Err(error) = store.set_shortcut(&shortcut.to_string())
+        {
+            eprintln!("pasty : raccourci non retenu pour le prochain lancement : {error:#}");
         }
     }
 
@@ -394,16 +490,7 @@ impl History {
                 None
             })
             .unwrap_or_default();
-        let collections = self
-            .store
-            .as_ref()
-            .map(Store::collections)
-            .transpose()
-            .unwrap_or_else(|error| {
-                eprintln!("pasty : lecture des Collections impossible : {error:#}");
-                None
-            })
-            .unwrap_or_default();
+        let collections = self.collections();
         PanelContent {
             available: self.store.is_some(),
             items,
@@ -425,11 +512,33 @@ fn main() {
             cx.set_activation_policy(ActivationPolicy::Accessory);
             Panel::bind_keys(cx);
             Welcome::bind_keys(cx);
+            Settings::bind_keys(cx);
 
             let catalog = Rc::new(Catalog::load(resolve_language(
                 sys_locale::get_locale().as_deref(),
             )));
             let (events_tx, events) = mpsc::unbounded();
+            let history = Rc::new(RefCell::new(History::open()));
+
+            // Le raccourci choisi dans les Réglages, sinon ⇧⌘V. Un raccourci déjà pris
+            // par une autre app ne doit pas empêcher pasty de démarrer : les Réglages
+            // permettent d'en choisir un autre.
+            let wanted = history
+                .borrow()
+                .saved_shortcut()
+                .unwrap_or(Shortcut::DEFAULT);
+            let shortcut = match GlobalShortcut::new(events_tx.clone()) {
+                Ok(mut shortcut) => {
+                    if let Err(error) = shortcut.change(wanted) {
+                        eprintln!("pasty : raccourci global indisponible : {error:#}");
+                    }
+                    Some(shortcut)
+                }
+                Err(error) => {
+                    eprintln!("pasty : raccourci global indisponible : {error:#}");
+                    None
+                }
+            };
 
             let labels = MenuLabels {
                 open: catalog.t("menu.open").to_owned(),
@@ -440,26 +549,32 @@ fn main() {
                 quit: catalog.t("menu.quit").to_owned(),
                 paused_tooltip: catalog.t("menu.paused_tooltip").to_owned(),
             };
-            let menu_bar = match MenuBar::install(labels, Shortcut::DEFAULT, events_tx.clone()) {
-                Ok(menu_bar) => Some(menu_bar),
+            let registered = shortcut.as_ref().and_then(GlobalShortcut::current);
+            let menu_bar = match MenuBar::install(labels, registered, events_tx.clone()) {
+                Ok(menu_bar) => Some(Rc::new(menu_bar)),
                 Err(error) => {
                     eprintln!("pasty : icône de barre des menus indisponible : {error:#}");
                     None
                 }
             };
-            // Build de développement : `PASTY_OPEN_PANEL` ouvre le Panneau au lancement, pour
-            // les captures d'écran sans simuler de frappe.
-            if cfg!(debug_assertions) && std::env::var_os(OPEN_PANEL_VAR).is_some() {
-                events_tx.unbounded_send(PlatformEvent::TogglePanel).ok();
-            }
-            // Un raccourci déjà pris par une autre app ne doit pas empêcher pasty de démarrer.
-            let shortcut = match GlobalShortcut::register(Shortcut::DEFAULT, events_tx) {
-                Ok(shortcut) => Some(shortcut),
-                Err(error) => {
-                    eprintln!("pasty : raccourci global indisponible : {error:#}");
-                    None
+            // Build de développement : `PASTY_OPEN_PANEL` ouvre le Panneau, et
+            // `PASTY_OPEN_SETTINGS` les Réglages, au lancement, pour les captures d'écran
+            // sans simuler de frappe.
+            if cfg!(debug_assertions) {
+                match std::env::var(APPEARANCE_VAR).as_deref() {
+                    Ok("dark") => force_appearance(true),
+                    Ok("light") => force_appearance(false),
+                    _ => {}
                 }
-            };
+                for (var, event) in [
+                    (OPEN_PANEL_VAR, PlatformEvent::TogglePanel),
+                    (OPEN_SETTINGS_VAR, PlatformEvent::OpenSettings),
+                ] {
+                    if std::env::var_os(var).is_some() {
+                        events_tx.unbounded_send(event).ok();
+                    }
+                }
+            }
 
             if let Some(marker) = data_dir::welcomed_marker()
                 && data_dir::needs_welcome(&marker)
@@ -467,7 +582,12 @@ fn main() {
                 Welcome::open(catalog.clone(), marker, cx);
             }
 
-            let history = Rc::new(RefCell::new(History::open()));
+            let backend: Rc<dyn SettingsBackend> = Rc::new(AppSettings {
+                history: history.clone(),
+                shortcut: Rc::new(RefCell::new(shortcut)),
+                menu_bar: menu_bar.clone(),
+                events: events_tx.clone(),
+            });
             cx.spawn({
                 let history = history.clone();
                 async move |cx| retention_loop(history, cx).await
@@ -484,13 +604,85 @@ fn main() {
             })
             .detach();
             cx.spawn(async move |cx| {
-                // Garder le raccourci vivant aussi longtemps que l'app ; l'icône vit dans
-                // la boucle, qui la met à jour.
-                let _shortcut = shortcut;
-                run_event_loop(events, history, catalog, menu_bar, cx).await;
+                run_event_loop(events, events_tx, history, catalog, menu_bar, backend, cx).await;
             })
             .detach();
         });
+}
+
+/// Ce que les Réglages changent : l'Historique, le raccourci global (qui vit aussi
+/// longtemps que l'app) et le raccourci affiché dans la barre des menus.
+struct AppSettings {
+    history: Rc<RefCell<History>>,
+    shortcut: Rc<RefCell<Option<GlobalShortcut>>>,
+    menu_bar: Option<Rc<MenuBar>>,
+    events: UnboundedSender<PlatformEvent>,
+}
+
+impl SettingsBackend for AppSettings {
+    fn shortcut(&self) -> Option<Shortcut> {
+        self.shortcut
+            .borrow()
+            .as_ref()
+            .and_then(GlobalShortcut::current)
+    }
+
+    fn suspend_shortcut(&self) {
+        if let Some(shortcut) = self.shortcut.borrow_mut().as_mut() {
+            shortcut.suspend();
+        }
+    }
+
+    fn resume_shortcut(&self) {
+        if let Some(shortcut) = self.shortcut.borrow_mut().as_mut()
+            && let Err(error) = shortcut.resume()
+        {
+            eprintln!("pasty : raccourci global non rétabli : {error:#}");
+        }
+    }
+
+    fn change_shortcut(&self, shortcut: Shortcut) -> anyhow::Result<()> {
+        let mut global = self.shortcut.borrow_mut();
+        let global = global
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("gestionnaire de raccourcis indisponible"))?;
+        let changed = global.change(shortcut);
+        if changed.is_ok() {
+            self.history.borrow_mut().save_shortcut(shortcut);
+        }
+        if let Some(menu_bar) = &self.menu_bar {
+            menu_bar.show_shortcut(global.current());
+        }
+        changed
+    }
+
+    fn retention(&self) -> Option<RetentionPolicy> {
+        self.history.borrow().retention_policy()
+    }
+
+    fn set_retention(&self, policy: RetentionPolicy) -> bool {
+        self.history.borrow_mut().set_retention_policy(policy)
+    }
+
+    fn history_size(&self) -> Option<u64> {
+        self.history.borrow().total_size()
+    }
+
+    fn collections(&self) -> Vec<Collection> {
+        self.history.borrow().collections()
+    }
+
+    fn rename_collection(&self, id: CollectionId, name: &str) -> Option<Rename> {
+        self.history.borrow_mut().rename_collection(id, name)
+    }
+
+    fn delete_collection(&self, id: CollectionId) -> bool {
+        self.history.borrow_mut().delete_collection(id)
+    }
+
+    fn clear_history(&self) {
+        self.events.unbounded_send(PlatformEvent::ClearHistory).ok();
+    }
 }
 
 /// Capture chaque nouvelle copie, tant que l'app tourne, puis calcule hors du thread
@@ -559,12 +751,15 @@ async fn retention_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
 /// Traite les demandes du système jusqu'à la fin de l'app.
 async fn run_event_loop(
     mut events: mpsc::UnboundedReceiver<PlatformEvent>,
+    events_tx: UnboundedSender<PlatformEvent>,
     history: Rc<RefCell<History>>,
     catalog: Rc<Catalog>,
-    menu_bar: Option<MenuBar>,
+    menu_bar: Option<Rc<MenuBar>>,
+    backend: Rc<dyn SettingsBackend>,
     cx: &mut AsyncApp,
 ) {
     let mut panel: Option<PanelWindow> = None;
+    let mut settings: Option<WindowHandle<Settings>> = None;
     let copier = {
         let history = history.clone();
         Rc::new(move |id, format| history.borrow_mut().copy_for_paste(id, format))
@@ -591,6 +786,9 @@ async fn run_event_loop(
             let history = history.clone();
             Rc::new(move |id| history.borrow().representations(id))
         },
+        settings: Rc::new(move || {
+            events_tx.unbounded_send(PlatformEvent::OpenSettings).ok();
+        }),
     };
     while let Some(event) = events.next().await {
         match event {
@@ -615,6 +813,31 @@ async fn run_event_loop(
                 .unwrap_or(false);
                 if confirmed {
                     history.borrow_mut().clear();
+                }
+            }
+            PlatformEvent::OpenSettings => {
+                // Une seule fenêtre : la ramener au premier plan si elle est ouverte.
+                if let Some(window) = settings
+                    && window
+                        .update(cx, |_, window, cx| {
+                            cx.activate(true);
+                            window.activate_window();
+                        })
+                        .is_ok()
+                {
+                    continue;
+                }
+                let catalog = catalog.clone();
+                let backend = backend.clone();
+                let opening = cx.update(|cx| {
+                    cx.activate(true);
+                    cx.open_window(Settings::window_options(&catalog, cx), move |window, cx| {
+                        cx.new(|cx| Settings::new(catalog, backend, window, cx))
+                    })
+                });
+                match opening.await {
+                    Ok(window) => settings = Some(window),
+                    Err(error) => eprintln!("pasty : Réglages impossibles à ouvrir : {error:#}"),
                 }
             }
             PlatformEvent::TogglePanel => {

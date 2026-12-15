@@ -33,6 +33,22 @@ const PNG_TYPE: &str = "public.png";
 const RETENTION_PERIOD_KEY: &str = "retention_period";
 const SIZE_CAP_KEY: &str = "size_cap";
 
+/// Clé du raccourci global choisi dans les Réglages (texte `cmd+shift+v`).
+const SHORTCUT_KEY: &str = "panel_shortcut";
+
+/// Issue d'un renommage de Collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rename {
+    /// La Collection porte désormais ce nom (nettoyé).
+    Renamed(Collection),
+    /// Le nom tapé ne contient rien.
+    EmptyName,
+    /// Une autre Collection porte déjà ce nom, à la casse près.
+    NameTaken,
+    /// La Collection n'existe plus.
+    Missing,
+}
+
 /// Base locale de pasty.
 pub struct Store {
     conn: Connection,
@@ -537,12 +553,26 @@ impl Store {
         Ok(RetentionPolicy { period, size_cap })
     }
 
-    /// Enregistre les réglages de la Rétention (pour les Réglages, #13). Ils
-    /// s'appliquent au prochain passage de [`Store::apply_retention`].
+    /// Enregistre les réglages de la Rétention. Ils s'appliquent au prochain passage
+    /// de [`Store::apply_retention`].
     pub fn set_retention_policy(&mut self, policy: RetentionPolicy) -> Result<()> {
         let tx = self.conn.transaction()?;
         set_preference(&tx, RETENTION_PERIOD_KEY, policy.period.key())?;
         set_preference(&tx, SIZE_CAP_KEY, &policy.size_cap.to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Le raccourci global enregistré, au format texte (`cmd+shift+v`) ; `None` tant
+    /// que l'utilisateur n'en a pas choisi.
+    pub fn shortcut(&self) -> Result<Option<String>> {
+        self.preference(SHORTCUT_KEY)
+    }
+
+    /// Enregistre le raccourci global choisi dans les Réglages.
+    pub fn set_shortcut(&mut self, shortcut: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        set_preference(&tx, SHORTCUT_KEY, shortcut)?;
         tx.commit()?;
         Ok(())
     }
@@ -801,6 +831,31 @@ impl Store {
             params![item.0, collection.map(|id| id.0)],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Renomme la Collection `id` (nom nettoyé par [`collection_name`]). Ses Éléments
+    /// y restent. Refuse un nom vide ou celui d'une autre Collection, à la casse près.
+    pub fn rename_collection(&mut self, id: CollectionId, name: &str) -> Result<Rename> {
+        let Some(name) = collection_name(name) else {
+            return Ok(Rename::EmptyName);
+        };
+        let others: Vec<Collection> = self
+            .collections()?
+            .into_iter()
+            .filter(|collection| collection.id != id)
+            .collect();
+        if find_by_name(&others, &name).is_some() {
+            return Ok(Rename::NameTaken);
+        }
+        let changed = self.conn.execute(
+            "UPDATE collections SET name = ?2 WHERE id = ?1",
+            params![id.0, name],
+        )?;
+        Ok(if changed == 1 {
+            Rename::Renamed(Collection { id, name })
+        } else {
+            Rename::Missing
+        })
     }
 
     /// Supprime la Collection `id` : ses Éléments restent dans l'Historique, de
@@ -2945,6 +3000,79 @@ mod tests {
         assert_ne!(
             store.create_collection("Signatures", NOW).unwrap().id,
             signatures
+        );
+    }
+
+    #[test]
+    fn renaming_a_collection_keeps_its_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let item = capture(&mut store, "Cordialement, Ana", 1);
+        let signatures = store.create_collection("Signatures", NOW).unwrap().id;
+        let replies = store.create_collection("Réponses", NOW).unwrap().id;
+        store.set_collection(item, Some(signatures)).unwrap();
+
+        assert_eq!(
+            store
+                .rename_collection(signatures, "  Mes   signatures ")
+                .unwrap(),
+            Rename::Renamed(Collection {
+                id: signatures,
+                name: "Mes signatures".into(),
+            })
+        );
+        // Changer seulement la casse de son propre nom est permis.
+        assert_eq!(
+            store
+                .rename_collection(signatures, "mes signatures")
+                .unwrap(),
+            Rename::Renamed(Collection {
+                id: signatures,
+                name: "mes signatures".into(),
+            })
+        );
+        assert_eq!(
+            store.rename_collection(signatures, " \n ").unwrap(),
+            Rename::EmptyName
+        );
+        assert_eq!(
+            store.rename_collection(signatures, "RÉPONSES").unwrap(),
+            Rename::NameTaken
+        );
+        assert_eq!(
+            store.rename_collection(CollectionId(99), "Autre").unwrap(),
+            Rename::Missing
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let names: Vec<_> = store
+            .collections()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (signatures, "mes signatures".to_owned()),
+                (replies, "Réponses".to_owned())
+            ]
+        );
+        assert_eq!(collection_of(&store, item), Some(signatures));
+    }
+
+    #[test]
+    fn the_shortcut_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasty.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.shortcut().unwrap(), None);
+        store.set_shortcut("ctrl+alt+p").unwrap();
+        drop(store);
+        assert_eq!(
+            Store::open(&path).unwrap().shortcut().unwrap().as_deref(),
+            Some("ctrl+alt+p")
         );
     }
 
