@@ -13,6 +13,7 @@ pub mod login_item;
 pub mod menu_bar;
 pub mod ocr;
 pub mod paste;
+pub mod window;
 
 pub use appearance::force_appearance;
 pub use clipboard::{Clip, ClipboardWatcher, Copied, CopiedImage, FrontApp, file_icon_tiff};
@@ -26,6 +27,7 @@ pub use ocr::recognize_text;
 pub use paste::{
     accessibility_granted, open_accessibility_settings, post_paste_keystroke, request_accessibility,
 };
+pub use window::retire_native_window;
 
 /// Demande venue du système (raccourci global, menu de la barre des menus).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

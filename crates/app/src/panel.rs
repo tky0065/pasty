@@ -42,7 +42,9 @@ use pasty_core::{
     Collection, CollectionId, Filter, HTML, ImageFiles, Index, Item, ItemId, ItemKind, PasteFormat,
     Query, RTF, Representation, Rgba, chips, link_domain, listed, parse_color, rich,
 };
-use pasty_platform::{PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke};
+use pasty_platform::{
+    PreviousApp, accessibility_granted, file_icon_tiff, post_paste_keystroke, retire_native_window,
+};
 
 use crate::{
     action_menu::{ActionMenu, MenuAction, PickerChoice, has_plain_text},
@@ -368,9 +370,9 @@ impl Panel {
         }
         // Un clic hors du Panneau (perte d'activation) le ferme ; l'utilisateur a déjà
         // choisi où va le focus, on ne le déplace donc pas.
-        let activation = cx.observe_window_activation(window, |_, window, _| {
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
-                window.remove_window();
+                close_window(window, cx);
             }
         });
         // Passer du clair au sombre pendant que le Panneau est ouvert le redessine.
@@ -522,7 +524,7 @@ impl Panel {
     /// sans cela, la frappe suivante de l'utilisateur n'irait nulle part.
     pub fn close(&mut self, window: &mut Window, cx: &mut App) {
         let closing = window.window_handle().window_id();
-        window.remove_window();
+        close_window(window, cx);
         let restored = self.previous_app.take().is_some_and(|app| app.restore());
         if !restored {
             hide_unless_other_windows(closing, cx);
@@ -551,7 +553,7 @@ impl Panel {
             return;
         }
         let closing = window.window_handle().window_id();
-        window.remove_window();
+        close_window(window, cx);
         let restored = self.previous_app.take().filter(PreviousApp::restore);
         match (
             after_copy(restored.is_some(), accessibility_granted()),
@@ -610,8 +612,8 @@ impl Panel {
 
     /// ⌘, ferme le Panneau et ouvre les Réglages, qui prennent le focus : il n'est pas
     /// rendu à l'app d'avant.
-    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, _: &mut Context<Self>) {
-        window.remove_window();
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        close_window(window, cx);
         (self.settings)();
     }
 
@@ -2311,6 +2313,28 @@ fn after_copy(restored: bool, granted: bool) -> AfterCopy {
 
 /// Rend la main quand aucune app n'est à réactiver : masque pasty, sauf si une autre de
 /// ses fenêtres (l'Accueil, une mention) est ouverte et doit rester visible.
+/// Délai entre le retrait d'une fenêtre de l'écran et sa destruction : quelques
+/// rafraîchissements d'écran, le temps qu'AppKit défasse ses observations.
+const RETIRE_GRACE: Duration = Duration::from_millis(100);
+
+/// Ferme `window` sans faire planter pasty sur un Mac à Touch Bar : elle quitte
+/// l'écran aussitôt, mais GPUI ne la détruit qu'après [`RETIRE_GRACE`] (voir
+/// [`pasty_platform::retire_native_window`]). Toutes les fenêtres de pasty se ferment
+/// par ici.
+pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
+    if !retire_native_window(window) {
+        window.remove_window();
+        return;
+    }
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(RETIRE_GRACE).await;
+        // Déjà détruite (fermée deux fois) : rien à faire.
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    })
+    .detach();
+}
+
 pub(crate) fn hide_unless_other_windows(closing: WindowId, cx: &mut App) {
     if !cx
         .windows()
