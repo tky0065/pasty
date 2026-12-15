@@ -33,7 +33,7 @@ use pasty_platform::{
     Clip, ClipboardWatcher, Confirmation, Copied, FrontApp, GlobalShortcut, MenuBar, MenuLabels,
     PlatformEvent, PreviousApp, Shortcut, confirm, recognize_text,
 };
-use pasty_store::{CopiedText, NewImage, PasteContent, Pasted, Store};
+use pasty_store::{CopiedText, ImageToRead, NewImage, PasteContent, Pasted, Store};
 
 use crate::{
     i18n::Catalog,
@@ -46,6 +46,9 @@ const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
 /// Attente avant de chercher à nouveau une image à lire, quand toutes l'ont été.
 const TEXT_READING_POLL: Duration = Duration::from_secs(1);
+
+/// Attente avant de relire une image dont le texte n'a pas pu être enregistré.
+const TEXT_READING_RETRY: Duration = Duration::from_secs(60);
 
 /// Intervalle entre deux passages de la Rétention, après celui du lancement.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -166,9 +169,8 @@ impl History {
         }
     }
 
-    /// La prochaine image dont lire le texte (OCR), avec son fichier ; jamais un
-    /// Élément sensible.
-    fn next_image_to_read(&self) -> Option<(ItemId, PathBuf)> {
+    /// La prochaine image dont lire le texte (OCR) ; jamais un Élément sensible.
+    fn next_image_to_read(&self) -> Option<ImageToRead> {
         let store = self.store.as_ref()?;
         store
             .next_image_to_read()
@@ -177,12 +179,12 @@ impl History {
             .flatten()
     }
 
-    /// Enregistre le texte lu dans l'image `id`. Renvoie `false` en cas d'échec.
-    fn save_recognized_text(&mut self, id: ItemId, text: &str) -> bool {
+    /// Enregistre le texte lu dans l'image `image`. Renvoie `false` en cas d'échec.
+    fn save_recognized_text(&mut self, image: &ImageToRead, text: &str) -> bool {
         let Some(store) = self.store.as_mut() else {
             return false;
         };
-        match store.set_recognized_text(id, text) {
+        match store.set_recognized_text(image, text) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("pasty : texte de l'image non enregistré : {error:#}");
@@ -465,10 +467,11 @@ async fn capture_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
 async fn text_reading_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
     loop {
         let next = history.borrow().next_image_to_read();
-        let Some((id, content)) = next else {
+        let Some(image) = next else {
             cx.background_executor().timer(TEXT_READING_POLL).await;
             continue;
         };
+        let content = image.file.clone();
         let text = cx
             .background_executor()
             .spawn(async move {
@@ -481,9 +484,9 @@ async fn text_reading_loop(history: Rc<RefCell<History>>, cx: &mut AsyncApp) {
                     })
             })
             .await;
-        if !history.borrow_mut().save_recognized_text(id, &text) {
+        if !history.borrow_mut().save_recognized_text(&image, &text) {
             // Ne pas relire la même image en boucle tant que la base refuse.
-            cx.background_executor().timer(TEXT_READING_POLL).await;
+            cx.background_executor().timer(TEXT_READING_RETRY).await;
         }
     }
 }
