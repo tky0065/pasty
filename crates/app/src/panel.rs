@@ -226,10 +226,14 @@ impl Panel {
         // On tape tout de suite : le champ a le focus dès l'ouverture.
         let field_focus = search.read(cx).focus_handle().clone();
         window.focus(&field_focus, cx);
-        let searching = cx.subscribe(&search, |panel, search, _: &QueryChanged, cx| {
-            let query = Query::new(search.read(cx).text());
-            panel.set_query(query, cx);
-        });
+        let searching = cx.subscribe_in(
+            &search,
+            window,
+            |panel, search, _: &QueryChanged, window, cx| {
+                let query = Query::new(search.read(cx).text());
+                panel.set_query(query, window, cx);
+            },
+        );
         if let Some(query) = std::env::var(SEARCH_VAR).ok().filter(|q| !q.is_empty()) {
             search.update(cx, |field, cx| field.set_text(&query, cx));
         }
@@ -295,15 +299,17 @@ impl Panel {
 
     /// Filtre l'Historique avec une nouvelle recherche ; la sélection revient en tête.
     /// Une requête qui prolonge la précédente ne reclasse que ses résultats.
-    fn set_query(&mut self, query: Query, cx: &mut Context<Self>) {
+    fn set_query(&mut self, query: Query, window: &mut Window, cx: &mut Context<Self>) {
         if query == self.query {
             return;
         }
+        let before = self.preview_image();
         let candidates = query
             .narrows(&self.query)
             .then(|| std::mem::take(&mut self.visible));
         self.query = query;
         self.refresh(0, candidates, false);
+        self.forget_image(before, window, cx);
         cx.notify();
     }
 
@@ -399,12 +405,14 @@ impl Panel {
         if !(self.deleter)(self.content.items[index].id) {
             return;
         }
+        let before = self.preview_image();
         self.content.items.remove(index);
         self.deletions += 1;
         if let Some(search) = self.index.as_mut() {
             search.remove(index);
         }
         self.refresh(at, None, true);
+        self.forget_image(before, window, cx);
         if self.enlarged && self.selected_item().is_none() {
             self.set_enlarged(false, window, cx);
         }
@@ -431,10 +439,10 @@ impl Panel {
         self.set_enlarged(enlarged, window, cx);
     }
 
-    /// Vrai dès que le champ de recherche contient du texte : Espace y tape alors une
+    /// Vrai dès que le champ de recherche contient autre chose que des espaces : Espace y tape alors une
     /// espace au lieu d'agrandir l'aperçu.
     fn typing(&self, cx: &App) -> bool {
-        !self.search.read(cx).text().is_empty()
+        !self.search.read(cx).text().trim().is_empty()
     }
 
     /// Ouvre ou ferme l'aperçu agrandi. Le champ de recherche, remplacé par le libellé
@@ -1256,7 +1264,9 @@ impl Render for Panel {
         };
         div()
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus)
+            // Le Panneau ne prend le focus que pendant l'aperçu agrandi : sinon un clic
+            // sur une ligne ou l'aperçu l'ôterait au champ de recherche.
+            .when(self.enlarged, |root| root.track_focus(&self.focus))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -1656,6 +1666,13 @@ mod tests {
         let index = Index::new(items.iter().map(searchable));
         assert_eq!(Query::new("motdepasse").rank(&index), vec![1]);
         assert_eq!(searchable(&items[0]), "");
+    }
+
+    #[test]
+    fn blank_items_get_a_visible_label() {
+        let catalog = Catalog::load(pasty_core::Language::Fr);
+        assert_eq!(row_label(" \n\t", &catalog), "Espaces seulement");
+        assert_eq!(row_label("a  b", &catalog), "a b");
     }
 
     #[test]
