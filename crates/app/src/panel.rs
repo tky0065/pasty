@@ -16,6 +16,7 @@
 
 use std::{
     cell::RefCell,
+    cmp::Reverse,
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
@@ -43,7 +44,7 @@ use crate::{
     action_menu::{ActionMenu, MenuAction, has_plain_text},
     assets::{LINK_ICON, PIN_ICON, RICH_TEXT_ICON},
     format,
-    history::{Reveal, Row, Rows, Selection},
+    history::{Reveal, Row, Rows, Selection, place_after},
     i18n::Catalog,
     notice,
     search_field::{QueryChanged, SearchField},
@@ -284,7 +285,7 @@ impl Panel {
     /// `previous_app` : l'app au premier plan avant l'ouverture, à qui rendre le focus et
     /// où coller ; `history` copie, supprime, épingle et lit les Éléments.
     pub fn new(
-        content: PanelContent,
+        mut content: PanelContent,
         catalog: Rc<Catalog>,
         previous_app: Option<PreviousApp>,
         history: HistoryAccess,
@@ -322,6 +323,13 @@ impl Panel {
         });
         // Passer du clair au sombre pendant que le Panneau est ouvert le redessine.
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        // L'Historique arrive Épingles en tête (pour qu'aucune ne manque au-delà de la
+        // limite de lecture) ; dans le Panneau, il reste du plus récent au plus ancien :
+        // la recherche départage ainsi ses ex-aequo par la récence, et `listed` remet
+        // les Épingles en tête de la liste.
+        content
+            .items
+            .sort_by_key(|item| (Reverse(item.last_copied_at), Reverse(item.id.0)));
         // Préparer la recherche sans retarder l'ouverture ni la première frappe.
         let texts: Vec<String> = content
             .items
@@ -563,6 +571,8 @@ impl Panel {
     /// ⌘P : épingle l'Élément sélectionné, ou le désépingle. La sélection le suit à sa
     /// nouvelle place (en tête, ou parmi les récents).
     fn toggle_pin(&mut self, _: &TogglePin, window: &mut Window, cx: &mut Context<Self>) {
+        // Le menu visait cet Élément : après ⌘P, la sélection peut passer à un autre.
+        self.close_menu(window, cx);
         let Some(at) = self.selection.index() else {
             return;
         };
@@ -575,10 +585,8 @@ impl Panel {
         item.pinned = pinned;
         let before = self.preview_image();
         self.refresh(at, None, true);
-        if let Some(place) = self.visible.iter().position(|&shown| shown == index) {
-            self.selection.select(place);
-            self.reveal_selection(cx);
-        }
+        self.selection = Selection::at(self.visible.len(), place_after(&self.visible, index, at));
+        self.reveal_selection(cx);
         self.forget_image(before, window, cx);
         if self.enlarged && self.selected_item().is_none() {
             self.set_enlarged(false, window, cx);
@@ -1483,6 +1491,9 @@ impl Panel {
                 .border_1()
                 .border_color(theme.rule)
                 .bg(theme.list)
+                // Le survol du menu ne doit pas atteindre l'aperçu dessous : il y
+                // révélerait un Élément sensible.
+                .occlude()
                 .track_focus(&self.menu_focus)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.close_menu(window, cx);

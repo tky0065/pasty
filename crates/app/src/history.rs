@@ -76,6 +76,16 @@ impl Rows {
     }
 }
 
+/// Place à sélectionner après ⌘P : celle de l'Élément `index` dans la nouvelle liste
+/// `visible`, ou `fallback` (sa place d'avant, donc le voisin) s'il en est sorti, par
+/// exemple désépinglé sous le Filtre Épingles.
+pub fn place_after(visible: &[usize], index: usize, fallback: usize) -> usize {
+    visible
+        .iter()
+        .position(|&shown| shown == index)
+        .unwrap_or(fallback)
+}
+
 /// Élément sélectionné parmi `len`, déplacé par ↑/↓ sans sortir de la liste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
@@ -353,6 +363,24 @@ mod tests {
         // Filtre sans Épingle : pas d'en-tête des Épingles.
         let rows = Rows::by_day(&items, &[0], today);
         assert_eq!(rows.rows, vec![Row::Day(DayBucket::Today), Row::Item(0)]);
+    }
+
+    #[test]
+    fn the_selection_follows_a_pinned_item_or_falls_to_its_neighbour() {
+        use pasty_core::{Filter, listed};
+        let mut items = vec![item(14), item(13), item(12)];
+        // ⌘P sur le troisième : il passe en tête, la sélection le suit.
+        items[2].pinned = true;
+        let all = listed(&items, Filter::All);
+        assert_eq!(place_after(&all, 2, 2), 0);
+        // Sous le Filtre Épingles, le désépingler le fait sortir : la sélection reste à
+        // sa place, sur le voisin (ou est bornée par `Selection::at`).
+        items[0].pinned = true;
+        items[2].pinned = false;
+        let pins = listed(&items, Filter::Pinned);
+        assert_eq!(pins, vec![0]);
+        assert_eq!(place_after(&pins, 2, 1), 1);
+        assert_eq!(Selection::at(pins.len(), 1).index(), Some(0));
     }
 
     #[test]

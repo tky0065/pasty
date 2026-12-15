@@ -43,5 +43,30 @@ Exécution sans interlocuteur (sous-agent en autopilot, aucun outil de question)
 - [x] `panel.rs`, `action_menu.rs`, `history.rs`, `main.rs` (`Pinner`, copie en texte brut), `locales/{fr,en}.toml`.
 
 ### Task 4 : vérification et revue
-- [ ] Contrôles cargo, captures des Filtres et du Menu d'actions (clair et sombre si possible).
-- [ ] Revue par un autre modèle, corrections.
+- [x] Contrôles cargo, captures des Filtres et du Menu d'actions (clair).
+- [x] Revue par un autre modèle, corrections.
+
+## Vérification (15 déc. 2026)
+
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` : verts après la fusion de #12 et #6 et après les corrections de revue (SHA dans le reçu de livraison).
+- Captures (build de dev, clair, `PASTY_DATA_DIR` jetable rempli à la main en SQLite, sans aucune frappe ni clic : `PASTY_OPEN_PANEL=1` ouvre le Panneau, `PASTY_FILTER` choisit le Filtre, `PASTY_ACTIONS=1` ouvre le Menu d'actions, `PASTY_SEARCH` préremplit la recherche ; ces trois nouvelles variables n'agissent qu'en build de développement) : Tout avec en-tête « Épingles » et punaises ; Liens (le lien sensible reste hors du Filtre, masqué sous Tout) ; Texte + recherche « re » (4 résultats) ; Images vide (« Rien de ce type ») ; Menu d'actions ouvert sur une Épingle (« Désépingler »). Données d'essai supprimées ensuite.
+- impeccable : `shape` (brief ci-dessus, sans interlocuteur), craft-floor, puis audit/polish internes sur les captures : bord des pastilles aligné sur le champ (marge 16), punaise en SVG du même trait que les icônes de #6.
+
+## Revue (fable) et corrections
+
+Verdict : « prêt après corrections ».
+- **Important corrigé :** survoler le Menu d'actions atteignait l'aperçu dessous et pouvait révéler un Élément sensible : le menu occulte désormais le survol (`occlude`).
+- **Important corrigé :** ⌘P menu ouvert laissait un menu périmé (voire invisible, focus piégé) quand l'Élément sortait du Filtre Épingles : ⌘P referme d'abord le menu.
+- **Mineur corrigé :** ex-aequo de la recherche départagés par l'indice, donc Épingles d'abord depuis que `recent` les lit en tête : le Panneau retrie l'Historique par récence à l'ouverture (`listed` remet les Épingles en tête de liste).
+- **Mineur corrigé :** la place de la sélection après ⌘P est une fonction pure testée (`history::place_after`).
+- Points vérifiés sans défaut par la revue : colonnes SQL, `set_pinned`, combinaison Filtre/recherche (jamais de `narrows` à travers un changement de Filtre), alignement de l'index, Éléments sensibles, liaisons clavier sans conflit avec le champ, catalogues.
+
+## Essais manuels restants
+
+Interdiction de toute frappe ou clic simulé sur cette machine : à faire à la main.
+- ⌘P sur un Élément (texte, image, fichier, sensible) : passage en tête, punaise, retour parmi les récents en désépinglant ; sous le Filtre Épingles, désépingler fait passer au voisin.
+- Clic sur chaque pastille, ⇥ / ⇧⇥ (cycle), Filtre + frappe dans le champ, ⌫ jusqu'à vide.
+- ⌘K : ↑ ↓, ⏎ sur chaque action, survol et clic, Échap, ⌘K pour refermer, clic à côté ; frappe ignorée pendant le menu ; ⌘K pendant l'aperçu agrandi ; survol du menu au-dessus d'un Élément sensible (doit rester masqué).
+- ⇧⏎ et « Coller sans mise en forme » sur un texte enrichi.
+- Mode sombre (pastilles, punaise, menu) et anglais.
+- Remarque : l'épaisseur semi-grasse de la pastille active décale d'un ou deux points les pastilles voisines quand on change de Filtre.
