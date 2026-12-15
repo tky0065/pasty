@@ -76,11 +76,16 @@ impl History {
             .into_iter()
             .map(|(bundle_id, icon)| (bundle_id, tiff_image(icon)))
             .collect();
+        let thumbnails_to_make = store
+            .as_ref()
+            .and_then(|store| store.images_without_thumbnail().ok())
+            .unwrap_or_default();
         History {
             store,
             icons,
             watcher: ClipboardWatcher::new(),
-            thumbnails_to_make: Vec::new(),
+            // Vignettes que pasty n'a pas eu le temps de calculer avant de quitter.
+            thumbnails_to_make,
         }
     }
 

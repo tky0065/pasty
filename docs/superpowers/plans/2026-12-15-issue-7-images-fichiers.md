@@ -72,7 +72,7 @@
 
 - Implémentation : Claude Opus 5.5 (seul auteur, réalisation directe sans sous-agents d'implémentation). Revue finale : agent neuf sur **Fable**, en lecture seule.
 - Branche `issue-7`, partie de `d44046f` ; `origin/main` (0862b93, #14) fusionné dans la branche, conflits résolus (schéma 4 → 5, `ITEM_COLUMNS`, `Item.sensitive`, `use_for_paste` → `Pasted { content, sensitive }`, `platform` → `core`).
-- Contrôles après fusion : `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` verts (app 35, packaging 6, core 42, platform 23, store 45), `git diff --check` propre.
+- Contrôles après fusion : `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` verts (app 35, packaging 6, core 42, platform 24, store 45), `git diff --check` propre.
 
 ### Revue (Fable) : « à corriger avant fusion »
 
@@ -84,6 +84,10 @@
 - Important, TIFF stocké tel quel : assumé (recollage fidèle) ; une image de plus de 50 Mo est signalée dans le journal. Réencodage PNG à envisager si la taille gêne.
 - Mineurs corrigés : fichier partiel supprimé si l'écriture échoue, pluriel « et 1 autre », image sans dimensions dimensionnée, commentaires (cache d'icônes, 50 Mo), DESIGN.md (texte de l'aperçu agrandi limité à 20 000 caractères).
 - Mineurs différés : Utilisation comptée si l'image est illisible au collage ; jointure `recent()` sans index unique `(item_id, role)` (un seul contenu par image en pratique) ; chemin contenant `\n` ou non UTF-8 ; taille d'un dossier copié = celle de son inode ; `preview_area()` suppose des faits sur une ligne ; `public.jpeg` seul non lu.
+
+### Contre-revue (Fable) : « bon pour fusion côté code, sous réserve de la checklist manuelle »
+
+Aucun critique ni important. Mineurs corrigés : vignettes manquantes rattrapées au lancement (`Store::images_without_thumbnail`, testé) ; marges du masque en aperçu agrandi ; marqueur confidentiel testé pour fichiers et images. Mineurs assumés : un Panneau ouvert dans les ~300 ms qui suivent la copie montre l'image sans vignette (pastille « Image ») jusqu'à sa prochaine ouverture ; pendant le décodage d'une vignette, deux copies très rapprochées n'en font qu'une.
 
 ### Vérification manuelle (15 déc. 2026, debug, `PASTY_DATA_DIR` jetable)
 

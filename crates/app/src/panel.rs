@@ -675,8 +675,13 @@ impl Panel {
             self.content_view(item, enlarged, facts, scale, theme)
         } else {
             div()
-                .px(px(PREVIEW_MARGIN.0))
-                .py(px(PREVIEW_MARGIN.1))
+                .map(|mask| {
+                    if enlarged {
+                        mask.p(px(ENLARGED_MARGIN))
+                    } else {
+                        mask.px(px(PREVIEW_MARGIN.0)).py(px(PREVIEW_MARGIN.1))
+                    }
+                })
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .child(MASK)

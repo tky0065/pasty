@@ -490,6 +490,28 @@ impl Store {
         Ok(())
     }
 
+    /// Images encore sans vignette (pasty a quitté avant de la calculer), avec le fichier
+    /// de l'image : à rattraper au lancement.
+    pub fn images_without_thumbnail(&self) -> Result<Vec<(ItemId, PathBuf)>> {
+        let Some(dir) = self.binaries_dir.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT c.item_id, c.id FROM item_binaries c
+             JOIN items ON items.id = c.item_id AND items.kind = 'image'
+             WHERE c.role = 'content' AND NOT EXISTS (
+                 SELECT 1 FROM item_binaries t
+                 WHERE t.item_id = c.item_id AND t.role = 'thumbnail')
+             ORDER BY c.id",
+        )?;
+        let images = stmt
+            .query_map([], |row| {
+                Ok((ItemId(row.get(0)?), binary_path(dir, row.get(1)?)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(images)
+    }
+
     /// Chemins des fichiers binaires de l'Élément `item`.
     pub fn binary_paths(&self, item: ItemId) -> Result<Vec<PathBuf>> {
         let Some(dir) = self.binaries_dir.as_deref() else {
@@ -1933,7 +1955,13 @@ mod tests {
             .unwrap()
             .unwrap()
             .id;
+        let content = store.binary_paths(id).unwrap()[0].clone();
+        assert_eq!(
+            store.images_without_thumbnail().unwrap(),
+            vec![(id, content)]
+        );
         store.set_thumbnail(id, &thumb()).unwrap();
+        assert!(store.images_without_thumbnail().unwrap().is_empty());
         // Une deuxième fois, ou pour un Élément texte ou disparu : rien ne change.
         store.set_thumbnail(id, &thumb()).unwrap();
         let text = capture(&mut store, "texte", 0);

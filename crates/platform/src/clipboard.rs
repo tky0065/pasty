@@ -361,6 +361,31 @@ mod tests {
     }
 
     #[test]
+    fn concealed_files_and_images_carry_the_marker() {
+        let mut board = Private::new();
+        let concealed = |board: &Private| board.0.types().iter().any(|t| t == CONCEALED_MARKER);
+        let paths = vec![std::env::temp_dir().join("secret.pdf")];
+        assert!(board.0.write_files(&paths, true));
+        assert!(concealed(&board));
+        assert_eq!(
+            board.0.read(&board.0.types()),
+            Some(Clip::Files(paths.clone()))
+        );
+        assert!(
+            board
+                .0
+                .write_image(b"\x89PNG\r\n\x1a\n", "public.png", "", true)
+        );
+        assert!(concealed(&board));
+        assert!(matches!(
+            board.0.read(&board.0.types()),
+            Some(Clip::Image(_))
+        ));
+        assert!(board.0.write_files(&paths, false));
+        assert!(!concealed(&board));
+    }
+
+    #[test]
     fn a_written_image_reads_back_with_its_type_and_text() {
         let mut board = Private::new();
         let bytes = b"\x89PNG\r\n\x1a\nfaux".to_vec();
