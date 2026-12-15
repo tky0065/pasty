@@ -1,13 +1,18 @@
 "menu.open" = "Open pasty"
 "menu.quit" = "Quit"
 
-"panel.title" = "History"
 "panel.empty" = "Nothing copied yet"
 "panel.empty_hint" = "Copy some text in any app: it will show up here, ready to find again."
 "panel.blank" = "Spaces only"
 "panel.unavailable" = "History unavailable"
 "panel.unavailable_hint" = "pasty could not open its storage, so nothing you copy is kept for now. Quitting and reopening pasty may help."
 "panel.unknown_app" = "Unknown app"
+
+"search.placeholder" = "Search history"
+"search.result" = "{n} result"
+"search.results" = "{n} results"
+"search.none" = "No results"
+"search.none_hint" = "No item contains these letters in this order. Try fewer letters or another word."
 
 "preview.app" = "Copied from"
 "preview.copied" = "Last copied"
@@ -18,6 +23,8 @@
 "help.close" = "Close"
 "help.paste" = "Paste"
 "help.copy" = "Copy"
+"help.paste_nth" = "Paste by position"
+"help.delete" = "Delete"
 
 "notice.before" = "Copied. Press"
 "notice.after" = "to paste."

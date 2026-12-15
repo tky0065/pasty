@@ -9,5 +9,12 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 
+[dev-dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
+
+[[bench]]
+name = "search"
+harness = false

@@ -311,6 +311,13 @@ impl Store {
         self.delete_items(&doomed)
     }
 
+    /// Supprime l'Élément `id` à la demande de l'utilisateur (⌘⌫ dans le Panneau),
+    /// avec ses binaires, même s'il est épinglé ou rangé. Renvoie `false` s'il n'existait
+    /// déjà plus.
+    pub fn delete_item(&mut self, id: ItemId) -> Result<bool> {
+        Ok(self.delete_items(&[id])? > 0)
+    }
+
     /// Ce que la Rétention doit savoir de chaque Élément.
     fn retention_candidates(&self) -> Result<Vec<RetentionCandidate>> {
         let mut stmt = self.conn.prepare_cached(
@@ -989,6 +996,25 @@ mod tests {
         assert_eq!(binary_rows(&store), 1);
         // Un Historique déjà vide (hors exemptés) le reste.
         assert_eq!(store.clear_history().unwrap(), 0);
+    }
+
+    #[test]
+    fn deleting_an_item_removes_it_and_its_binaries_even_when_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("pasty.sqlite")).unwrap();
+        let kept = capture(&mut store, "gardé", 2);
+        let doomed = capture(&mut store, "à supprimer", 1);
+        pin(&store, doomed);
+        let doomed_file = store.attach_binary(doomed, &[0; 8]).unwrap();
+        let kept_file = store.attach_binary(kept, &[1; 8]).unwrap();
+
+        assert!(store.delete_item(doomed).unwrap());
+        assert_eq!(texts(&store), ["gardé"]);
+        assert!(!doomed_file.exists());
+        assert!(kept_file.exists());
+        assert_eq!(binary_rows(&store), 1);
+        // Déjà supprimé : rien à faire, sans erreur.
+        assert!(!store.delete_item(doomed).unwrap());
     }
 
     #[test]
